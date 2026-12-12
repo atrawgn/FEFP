@@ -1,5 +1,3 @@
-#![cfg_attr(target_os = "linux", allow(dead_code))]
-
 use std::{
     cmp::Ordering,
     fs::{self, File},
@@ -16,17 +14,20 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
-#[cfg(not(target_os = "linux"))]
 use crate::{config::Config, process};
 
+#[cfg(target_os = "linux")]
+pub const REPO: &str = "atrawgn/new-larp";
+#[cfg(not(target_os = "linux"))]
 pub const REPO: &str = "skuza-oss/vodka";
 
-/// Where releases are published. GitHub is asked first; the mirror on
-/// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
+/// Where releases are published. GitHub is asked first; on Windows, the mirror
+/// on git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
 /// cannot be reached or its download fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     GitHub,
+    #[allow(dead_code)]
     Mirror,
 }
 
@@ -52,11 +53,19 @@ impl Source {
         }
     }
 }
+#[cfg(target_os = "linux")]
+pub const ASSET_NAME: &str = "vodka-linux-amd.zip";
+#[cfg(not(target_os = "linux"))]
 pub const ASSET_NAME: &str = "vodka-win64.zip";
+
+#[cfg(target_os = "linux")]
+const LAUNCHER_BIN_NAME: &str = "vodka-launcher";
+#[cfg(not(target_os = "linux"))]
+const LAUNCHER_BIN_NAME: &str = "vodka-launcher.exe";
+
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[allow(dead_code)]
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
 
@@ -78,7 +87,6 @@ pub struct UpdateInfo {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct UpdateProgress {
     pub stage: String,
     pub message: String,
@@ -282,31 +290,20 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
-#[cfg(target_os = "linux")]
+/// The latest release, from GitHub (with mirror fallback on Windows).
 pub fn check() -> Result<UpdateInfo> {
-    Ok(UpdateInfo {
-        current_version: CURRENT_VERSION.to_owned(),
-        latest_version: CURRENT_VERSION.to_owned(),
-        update_available: false,
-        release_name: format!("VODKA v{CURRENT_VERSION} (Linux / AMD Edition)"),
-        release_url: Source::GitHub.latest_page(),
-        notes: "Linux/AMD native build — upstream Windows self-update is disabled so vodka-win64.zip cannot overwrite this build.".into(),
-        asset_url: None,
-        asset_size: None,
-        checksums_url: None,
-        source: "Local Linux/AMD Build".into(),
-    })
-}
-
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
-#[cfg(not(target_os = "linux"))]
-pub fn check() -> Result<UpdateInfo> {
-    match check_source(Source::GitHub) {
-        Ok(info) => Ok(info),
-        Err(github) => check_source(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
-        }),
+    #[cfg(target_os = "linux")]
+    {
+        check_source(Source::GitHub)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match check_source(Source::GitHub) {
+            Ok(info) => Ok(info),
+            Err(github) => check_source(Source::Mirror).map_err(|mirror| {
+                anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
+            }),
+        }
     }
 }
 
@@ -323,6 +320,9 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     let response = request
         .send()
         .with_context(|| format!("Checking {name} for VODKA updates"))?;
+    if source == Source::GitHub && response.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("No GitHub releases published yet on {REPO}");
+    }
     ensure!(
         response.status().is_success(),
         "{name} returned HTTP {}",
@@ -370,7 +370,6 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     })
 }
 
-#[allow(dead_code)]
 fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes: u64, total: Option<u64>) {
     let _ = app.emit(
         "update-progress",
@@ -383,7 +382,6 @@ fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes
     );
 }
 
-#[allow(dead_code)]
 fn download_verified_zip(
     app: &AppHandle,
     client: &Client,
@@ -393,7 +391,7 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .with_context(|| format!("Release is missing {ASSET_NAME}"))?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -438,7 +436,7 @@ fn download_verified_zip(
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .with_context(|| format!("Downloading {ASSET_NAME}"))?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -520,18 +518,46 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let mut iter = clean.components();
     let first = iter.next()?.as_os_str().to_str()?;
     let second = iter.next();
-    match (first, second) {
-        (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
-            None,
-        ) => Some(clean),
-        ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
-        _ => None,
+    #[cfg(target_os = "linux")]
+    {
+        match (first, second) {
+            (
+                "vodka.exe" | "larp.exe" | "vodka-launcher" | "icon.png" | "LICENSE"
+                | "README.md" | "README-LINUX-AMD.md" | "CHANGELOG.md",
+                None,
+            ) => Some(clean),
+            ("linux" | "scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match (first, second) {
+            (
+                "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+                | "CHANGELOG.md",
+                None,
+            ) => Some(clean),
+            ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
+            _ => None,
+        }
     }
 }
 
-fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+fn needs_executable_mode(rel: &Path) -> bool {
+    rel == Path::new("vodka.exe")
+        || rel == Path::new("larp.exe")
+        || rel == Path::new(LAUNCHER_BIN_NAME)
+        || (rel.starts_with("linux")
+            && rel
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sh")))
+}
+
+fn write_atomic_file(dest: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = executable;
     let parent = dest
         .parent()
         .context("Missing destination parent directory")?;
@@ -542,6 +568,13 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     temp.write_all(bytes)
         .with_context(|| format!("Writing {}", dest.display()))?;
     temp.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if executable { 0o755 } else { 0o644 };
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(mode))
+            .with_context(|| format!("Setting permissions on {}", dest.display()))?;
+    }
     match temp.persist(dest) {
         Ok(_) => Ok(()),
         Err(err) => {
@@ -562,7 +595,6 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-#[allow(dead_code)]
 fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
     let parent = current_exe
         .parent()
@@ -577,12 +609,18 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("Writing {}", staged.display()))?;
         f.flush()?;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("Setting executable permissions on {}", staged.display()))?;
+    }
 
     if backup.exists() {
         let _ = fs::remove_file(&backup);
     }
 
-    // Windows allows renaming a running executable on the same volume.
+    // Both Windows and Linux allow renaming a running executable on the same filesystem.
     fs::rename(current_exe, &backup).with_context(|| {
         format!(
             "Backing up running launcher in {} before replacement",
@@ -632,10 +670,10 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka.exe") || rel == Path::new("larp.exe") || rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("vodka.exe") || rel == Path::new("larp.exe") || rel == Path::new(LAUNCHER_BIN_NAME) {
             ensure!(!bytes.is_empty(), "Empty executable in update: {}", rel.display());
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new(LAUNCHER_BIN_NAME) {
             launcher_bytes = Some(bytes);
         } else {
             if rel == Path::new("vodka.exe") {
@@ -651,7 +689,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     );
     ensure!(
         !installed_vodka_exe || launcher_bytes.is_some(),
-        "Downloaded VODKA release is missing vodka-launcher.exe"
+        "Downloaded VODKA release is missing {LAUNCHER_BIN_NAME}"
     );
 
     // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
@@ -671,7 +709,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             }
         }
         let dest = install_dir.join(&rel);
-        write_atomic_file(&dest, &bytes)?;
+        write_atomic_file(&dest, &bytes, needs_executable_mode(&rel))?;
     }
     if !new_shader_files.is_empty() {
         let shader_dir = install_dir.join("shader-replace");
@@ -693,13 +731,6 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 }
 
 /// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
-#[cfg(target_os = "linux")]
-pub fn install_and_restart(_app: &AppHandle, _base: &Path, _core_exe: &Path) -> Result<UpdateInfo> {
-    bail!("Auto-update is disabled on the Linux/AMD native build (upstream releases only ship Windows binaries). Rebuild via linux/build.sh to update.");
-}
-
-/// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
-#[cfg(not(target_os = "linux"))]
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
     let info = check()?;
     if !info.update_available {
@@ -723,8 +754,9 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     let client = http_client(Duration::from_secs(300))?;
     let temp = match download_verified_zip(app, &client, &info, &install_dir) {
         Ok(temp) => temp,
-        // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
+        // On Windows, if GitHub answered the check but the download failed,
+        // take the same version from the mirror verified against its checksums.
+        #[cfg(not(target_os = "linux"))]
         Err(github) if info.source == Source::GitHub.name() => {
             let mirror = check_source(Source::Mirror).map_err(|e| {
                 anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
@@ -767,9 +799,9 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
+        let canonical_launcher = install_dir.join(LAUNCHER_BIN_NAME);
         if canonical_launcher != current_exe {
-            let _ = write_atomic_file(&canonical_launcher, &new_launcher);
+            let _ = write_atomic_file(&canonical_launcher, &new_launcher, true);
             relaunch_target = canonical_launcher;
         }
     }
@@ -783,6 +815,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     );
 
     process::command(&relaunch_target)
+        .current_dir(&install_dir)
         .spawn()
         .with_context(|| format!("Relaunching {}", relaunch_target.display()))?;
     app.exit(0);
@@ -859,11 +892,11 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  vodka-win64.zip\n");
+        let text = format!("# release sums\n{hash}  {ASSET_NAME}\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *dist/{ASSET_NAME}\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
+        assert_eq!(parse_checksum(&format!("badhash  {ASSET_NAME}"), ASSET_NAME), None);
     }
 
     #[test]
@@ -885,7 +918,7 @@ mod tests {
             writer.start_file("README.md", options).unwrap();
             writer.write_all(b"update").unwrap();
             if let Some(bytes) = launcher {
-                writer.start_file("vodka-launcher.exe", options).unwrap();
+                writer.start_file(LAUNCHER_BIN_NAME, options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             if let Some(bytes) = core {
@@ -931,11 +964,22 @@ mod tests {
             let opts = SimpleFileOptions::default();
             zw.start_file("vodka.exe", opts).unwrap();
             zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file(LAUNCHER_BIN_NAME, opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                zw.start_file("linux/setup.sh", opts).unwrap();
+                zw.write_all(b"#!/usr/bin/env bash\n").unwrap();
+                zw.start_file("linux/config.example.env", opts).unwrap();
+                zw.write_all(b"# example\n").unwrap();
+                zw.start_file("icon.png", opts).unwrap();
+                zw.write_all(b"PNG").unwrap();
+                zw.start_file("README-LINUX-AMD.md", opts).unwrap();
+                zw.write_all(b"# Linux\n").unwrap();
+            }
             // Disallowed entries (traversal and user data) must be ignored.
             zw.start_file("../escape.txt", opts).unwrap();
             zw.write_all(b"NOPE").unwrap();
@@ -953,6 +997,18 @@ mod tests {
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
         );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exe_mode = fs::metadata(dir.path().join("vodka.exe")).unwrap().permissions().mode() & 0o777;
+            let sh_mode = fs::metadata(dir.path().join("linux/setup.sh")).unwrap().permissions().mode() & 0o777;
+            let env_mode = fs::metadata(dir.path().join("linux/config.example.env")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(exe_mode, 0o755);
+            assert_eq!(sh_mode, 0o755);
+            assert_eq!(env_mode, 0o644);
+            assert_eq!(fs::read(dir.path().join("icon.png")).unwrap(), b"PNG");
+            assert_eq!(fs::read(dir.path().join("README-LINUX-AMD.md")).unwrap(), b"# Linux\n");
+        }
         // User data untouched!
         for name in custom {
             assert_eq!(fs::read(shaders.join(name)).unwrap(), b"old", "{name}");
@@ -962,6 +1018,29 @@ mod tests {
         }
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_rejects_windows_launcher_archive_and_self_replace_sets_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        let opts = SimpleFileOptions::default();
+        writer.start_file("vodka.exe", opts).unwrap();
+        writer.write_all(b"WIN-CORE").unwrap();
+        writer.start_file("vodka-launcher.exe", opts).unwrap();
+        writer.write_all(b"WIN-LAUNCHER").unwrap();
+        assert!(apply_archive(writer.finish().unwrap(), dir.path()).is_err());
+
+        let bin = dir.path().join("vodka-launcher");
+        fs::write(&bin, b"OLD-BIN").unwrap();
+        self_replace_executable(&bin, b"NEW-BIN").unwrap();
+        assert_eq!(fs::read(&bin).unwrap(), b"NEW-BIN");
+        assert_eq!(fs::read(dir.path().join("vodka-launcher.old")).unwrap(), b"OLD-BIN");
+        let mode = fs::metadata(&bin).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
     }
 
     #[test]

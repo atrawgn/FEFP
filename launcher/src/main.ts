@@ -3993,7 +3993,9 @@ function drawUpdateUi(): void {
       railBtn.title = t('VODKA v{0} is available — click to install', updateInfo.latestVersion)
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
-      railBtn.title = t('VODKA v{0} — check for updates (GitHub, mirror git.gtahub.st)', version)
+      railBtn.title = isLinuxHost()
+        ? `VODKA v${version} — check for updates (GitHub: atrawgn/new-larp)`
+        : t('VODKA v{0} — check for updates (GitHub, mirror git.gtahub.st)', version)
     }
   }
 

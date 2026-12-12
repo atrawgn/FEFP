@@ -33,19 +33,21 @@ Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss
 
 ## Quick Install
 
-### Option A — Prebuilt Release Tarball (Fastest)
+### Option A — Prebuilt Release ZIP (Fastest)
 
-1. Download `vodka-v0.6.3-linux-amd.tar.gz` from the **Releases** page.
-2. Extract and run the installer:
+1. Download `vodka-linux-amd.zip` and `SHA256SUMS.txt` from the **[Releases](https://github.com/atrawgn/new-larp/releases/latest)** page.
+2. Verify, extract, and run the installer:
    ```bash
-   tar -xzf vodka-v0.6.3-linux-amd.tar.gz
-   cd vodka-v0.6.3-linux-amd
+   sha256sum -c SHA256SUMS.txt
+   unzip vodka-linux-amd.zip -d vodka-linux-amd
+   cd vodka-linux-amd
    ./linux/install.sh
    ```
 3. Open your desktop app finder and launch **`GTA VI - Vodka - Linux`**.
 4. In **Settings → Game & Paths**, select your folder containing `game_scarlett_master.exe`.
 5. In **Runtimes**, click **Install** for **SDL3** and **AMD FidelityFX FSR** (or import your AMD-signed FSR 4 DLLs).
 6. In **PC Setup**, verify everything is green, then click **Play** (or **Prepare Shaders** once to pre-warm pipelines).
+7. To update later, click **Check updates → Update & Restart** in the launcher.
 
 ### Option B — Build From Source
 
@@ -57,8 +59,8 @@ rustup target add x86_64-pc-windows-msvc
 
 Clone and run the one-command build + install script:
 ```bash
-git clone https://github.com/Mhyster/vodka-linux-amd.git
-cd vodka-linux-amd
+git clone https://github.com/atrawgn/new-larp.git
+cd new-larp
 ./linux/install.sh
 ```
 
