@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "0.6.4"
+version = "0.6.3-linux-amd.1"
 dependencies = [
  "anyhow",
  "libc",

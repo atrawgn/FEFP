@@ -123,15 +123,33 @@ struct SemVer {
     pre: String,
 }
 
+/// Linux/AMD port patch suffixes (e.g. `0.6.3-linux-amd.1`) are post-release
+/// revisions on top of upstream `0.6.3`, so they sort *after* bare `0.6.3`
+/// while standard SemVer pre-releases (`-alpha`, `-beta`, `-rc`) sort before it.
+fn is_port_revision(pre: &str) -> bool {
+    pre.starts_with("linux-amd.") || pre.starts_with("linux.")
+}
+
 impl Ord for SemVer {
     fn cmp(&self, other: &Self) -> Ordering {
+        let rank = |pre: &str| -> u8 {
+            if pre.is_empty() {
+                1
+            } else if is_port_revision(pre) {
+                2
+            } else {
+                0
+            }
+        };
         (self.major, self.minor, self.patch)
             .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => compare_prerelease(&self.pre, &other.pre),
+            .then_with(|| rank(&self.pre).cmp(&rank(&other.pre)))
+            .then_with(|| {
+                if self.pre.is_empty() && other.pre.is_empty() {
+                    Ordering::Equal
+                } else {
+                    compare_prerelease(&self.pre, &other.pre)
+                }
             })
     }
 }
@@ -887,6 +905,17 @@ mod tests {
         assert!(!is_newer("0.6.0+build.5", "0.6.0"));
         assert!(is_newer("0.6.0-beta.2+abc", "0.6.0-beta.10+abc"));
         assert!(is_newer("0.5.5+win64", "v0.6.0"));
+    }
+
+    #[test]
+    fn linux_port_revisions_sort_after_base_release_and_before_next_upstream() {
+        assert!(is_newer("0.6.3-rc.1", "0.6.3"));
+        assert!(is_newer("0.6.3", "0.6.3-linux-amd.1"));
+        assert!(is_newer("0.6.3-linux-amd.1", "0.6.3-linux-amd.2"));
+        assert!(is_newer("0.6.3-linux-amd.2", "0.6.3-linux-amd.10"));
+        assert!(!is_newer("0.6.3-linux-amd.1", "0.6.3"));
+        assert!(is_newer("0.6.3-linux-amd.10", "0.6.4-rc.1"));
+        assert!(is_newer("0.6.3-linux-amd.10", "0.6.4"));
     }
 
     #[test]
