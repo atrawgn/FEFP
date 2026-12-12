@@ -85,14 +85,16 @@ fi
 GAME_EXE="$(vodka_abspath "$GAME_EXE")"
 GAME_DIR="$(dirname "$GAME_EXE")"
 
-VODKA_EXE="$REPO_ROOT/target/x86_64-pc-windows-msvc/$PROFILE/vodka.exe"
-if [[ ! -f "$VODKA_EXE" && -f "$REPO_ROOT/vodka.exe" ]]; then
+VODKA_EXE="$REPO_ROOT/target/x86_64-pc-windows-msvc/$PROFILE/fefp.exe"
+if [[ ! -f "$VODKA_EXE" && -f "$REPO_ROOT/fefp.exe" ]]; then
+  VODKA_EXE="$REPO_ROOT/fefp.exe"
+elif [[ ! -f "$VODKA_EXE" && -f "$REPO_ROOT/bin/fefp.exe" ]]; then
+  VODKA_EXE="$REPO_ROOT/bin/fefp.exe"
+elif [[ ! -f "$VODKA_EXE" && -f "$REPO_ROOT/vodka.exe" ]]; then
   VODKA_EXE="$REPO_ROOT/vodka.exe"
-elif [[ ! -f "$VODKA_EXE" && -f "$REPO_ROOT/bin/vodka.exe" ]]; then
-  VODKA_EXE="$REPO_ROOT/bin/vodka.exe"
 fi
 if [[ ! -f "$VODKA_EXE" ]]; then
-  printf 'error: vodka.exe not found (build with linux/build.sh first).\n' >&2
+  printf 'error: fefp.exe not found (build with linux/build.sh first).\n' >&2
   exit 1
 fi
 
@@ -216,11 +218,11 @@ fi
 mkdir -p "$(dirname "$LARP_LINUX_LOG")" "$LARP_LINUX_DATA/data" "$LARP_LINUX_CACHE"
 : > "$LARP_LINUX_LOG"
 
-# Ensure Wine reports Windows 11 to vodka.exe so AMD FSR Frame Generation starts.
+# Ensure Wine reports Windows 11 to fefp.exe so AMD FSR Frame Generation starts.
 if [[ "$DRY_RUN" -eq 0 && "$GPU_VENDOR" == "amd" && -n "${LARP_FSR_PATH:-}" && "${LARP_WIN11:-1}" != "0" ]] \
-    && ! vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" vodka.exe; then
-  printf 'Reporting Windows 11 to vodka.exe for AMD FSR Frame Generation...\n'
-  umu-run reg add 'HKCU\Software\Wine\AppDefaults\vodka.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1 || true
+    && ! vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" fefp.exe; then
+  printf 'Reporting Windows 11 to fefp.exe for AMD FSR Frame Generation...\n'
+  umu-run reg add 'HKCU\Software\Wine\AppDefaults\fefp.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1 || true
 fi
 
 BATCH_ARGS=()

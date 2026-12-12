@@ -291,18 +291,24 @@ pub fn status() -> String {
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates (chosen at startup — restart to switch generator){cap_note}.")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on (chosen at startup — restart to switch generator){cap_note}, waiting for the upscaler's frames."),
         };
     }
     let asked = asked();
     if asked == 0 {
         return String::new();
     }
+    let xess_pending = ASKED_GENERATOR.load(Relaxed) == 3;
     let (generator, most) = match offered() {
         Ok(found) => found,
-        Err(why) => return format!("Not there: {why}."),
+        Err(why) => {
+            if xess_pending {
+                return "Intel XeSS frame generation takes effect on restart.".to_owned();
+            }
+            return format!("Not there: {why}.");
+        }
     };
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
@@ -325,6 +331,9 @@ pub fn status() -> String {
     };
     if asked > most {
         said.push_str(&format!(" Its most is {}x.", most + 1));
+    }
+    if xess_pending {
+        said.push_str(" Intel XeSS takes effect on restart.");
     }
     said
 }
@@ -939,10 +948,131 @@ struct Made {
     flags: u32,
 }
 
+/// Single-plane `DXGI_FORMAT_R32_FLOAT` copy of a 32-bit depth/typeless texture for D4R DLSS-G
+/// (`nvngx_dlssg.dll` / `nvxrt` rejects 2-plane `R32G8X24_TYPELESS` depth-stencil textures).
+struct DepthR32 {
+    tex: ID3D12Resource,
+    stage: ID3D12Resource,
+    src_fp: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    dst_fp: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    key: (u64, u32, i32),
+}
+
+fn needs_r32_depth_copy(format: DXGI_FORMAT) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS,
+    };
+    matches!(
+        format,
+        DXGI_FORMAT_R32G8X24_TYPELESS
+            | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+            | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS
+            | DXGI_FORMAT_R32_TYPELESS
+            | DXGI_FORMAT_D32_FLOAT
+    )
+}
+
+impl DepthR32 {
+    fn make(src: &D3D12_RESOURCE_DESC) -> Option<Self> {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_UNKNOWN};
+        let host = crate::host::host()?;
+        let dst_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: src.Width,
+            Height: src.Height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..Default::default()
+        };
+        let mut src_fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut dst_fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut src_bytes = 0u64;
+        let mut dst_bytes = 0u64;
+        // SAFETY: plain footprint queries on valid texture descriptions.
+        unsafe {
+            host.device.GetCopyableFootprints(src, 0, 1, 0, Some(&mut src_fp), None, None, Some(&mut src_bytes));
+            host.device.GetCopyableFootprints(&dst_desc, 0, 1, 0, Some(&mut dst_fp), None, None, Some(&mut dst_bytes));
+        }
+        let bytes = src_bytes.max(dst_bytes);
+        if bytes == 0
+            || src_fp.Footprint.RowPitch != dst_fp.Footprint.RowPitch
+            || src_fp.Footprint.Width != dst_fp.Footprint.Width
+            || src_fp.Footprint.Height != dst_fp.Footprint.Height
+        {
+            return None;
+        }
+        let buf_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_UNKNOWN,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..Default::default()
+        };
+        let tex = texture(&dst_desc, INPUT_REST)?;
+        let stage = texture(&buf_desc, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        Some(Self { tex, stage, src_fp, dst_fp, key: (src.Width, src.Height, src.Format.0) })
+    }
+
+    fn copy(&self, list: &ID3D12GraphicsCommandList, src: &ID3D12Resource) {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        };
+        let sub = |res: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: borrowed COM pointer, never released by the copy location.
+            pResource: unsafe { std::mem::transmute_copy(res) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let placed = |fp| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: borrowed COM pointer, never released by the copy location.
+            pResource: unsafe { std::mem::transmute_copy(&self.stage) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: fp },
+        };
+        // SAFETY: open direct command list; `src` rests in `INPUT_REST`, `self.tex` in `INPUT_REST`, `self.stage` in `COPY_DEST`.
+        unsafe {
+            list.ResourceBarrier(&[transition(src, INPUT_REST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&placed(self.src_fp), 0, 0, 0, &sub(src), None);
+            list.ResourceBarrier(&[
+                transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE, INPUT_REST),
+                transition(&self.stage, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition(&self.tex, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
+            ]);
+            list.CopyTextureRegion(&sub(&self.tex), 0, 0, 0, &placed(self.dst_fp), None);
+            list.ResourceBarrier(&[
+                transition(&self.tex, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
+                transition(&self.stage, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+            ]);
+        }
+    }
+}
+
+/// `nvngx_dlssg.dll` expects `DLSSG.MvecScaleX/Y` as the multiplier to motion-vector texture
+/// pixels (unlike Streamline's `sl::Constants::mvecScale`, which divides by texture size and
+/// which `sl.dlss_g` multiplies back before calling NGX).
+fn d4r_mvec_scale(scale: [f32; 2]) -> [f32; 2] {
+    scale.map(|v| if v == 0.0 { 1.0 } else { v })
+}
+
 /// NGX feature 11 (NVIDIA DLSS-G) driven directly through D4R's `nvngx.dll_dlssg_host.dll`.
 struct D4rFgContext {
     handle: usize,
     params: usize,
+    frame_id: AtomicU64,
+    depth_r32: Mutex<Option<DepthR32>>,
 }
 
 // SAFETY: NGX handle and parameter map used only under `crate::dlss::lock()` and `PRESENTING`.
@@ -984,6 +1114,9 @@ impl D4rFgContext {
         map.set_u32(c"DLSSG.BackbufferFormat", format.0 as u32);
         map.set_u32(c"DLSSG.RenderWidth", render[0]);
         map.set_u32(c"DLSSG.RenderHeight", render[1]);
+        map.set_u32(c"DLSSG.InternalWidth", render[0]);
+        map.set_u32(c"DLSSG.InternalHeight", render[1]);
+        map.set_u32(c"DLSSG.UserInterfaceRecompositionEnabled", 0);
         let mut handle = std::ptr::null_mut();
         // SAFETY: open direct command list and live parameter map.
         let res = unsafe { (ngx.create)(list.as_raw(), Self::NGX_FEATURE_FRAME_GENERATION, params, &mut handle) };
@@ -991,7 +1124,7 @@ impl D4rFgContext {
             unsafe { (ngx.destroy)(params) };
             return Err(format!("creating DLSS-G feature returned {res:#x}"));
         }
-        Ok(Self { handle: handle as usize, params: params as usize })
+        Ok(Self { handle: handle as usize, params: params as usize, frame_id: AtomicU64::new(0), depth_r32: Mutex::new(None) })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1009,6 +1142,25 @@ impl D4rFgContext {
     ) -> Result<(), String> {
         use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
         let ngx = crate::dlss::ngx().ok_or("no D4R NGX core")?;
+        let depth_desc = inputs.copies.made_for[0];
+        let depth_guard = held(&self.depth_r32);
+        let depth_res = if needs_r32_depth_copy(depth_desc.Format) {
+            let mut guard = depth_guard;
+            let key = (depth_desc.Width, depth_desc.Height, depth_desc.Format.0);
+            if guard.as_ref().is_none_or(|d| d.key != key) {
+                *guard = DepthR32::make(&depth_desc);
+            }
+            if let Some(copy) = guard.as_ref() {
+                copy.copy(list, &inputs.copies.depth);
+                copy.tex.as_raw()
+            } else {
+                inputs.copies.depth.as_raw()
+            }
+        } else {
+            drop(depth_guard);
+            inputs.copies.depth.as_raw()
+        };
+        let [right, up, forward, position] = view.axes();
         let to_clip = single(&view.to_clip);
         let from_clip = single(&view.from_clip);
         let ident: [[f32; 4]; 4] = [
@@ -1019,22 +1171,23 @@ impl D4rFgContext {
         ];
         let clip_to_prev = single(&view.clip_to_clip_of(before));
         let prev_to_clip = single(&before.clip_to_clip_of(view));
-        let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
-        let mvec_scale_x = scale(inputs.vectors_scale[0]) / inputs.vectors_size[0].max(1) as f32;
-        let mvec_scale_y = scale(inputs.vectors_scale[1]) / inputs.vectors_size[1].max(1) as f32;
+        let [mvec_scale_x, mvec_scale_y] = d4r_mvec_scale(inputs.vectors_scale);
         let hdr = format == DXGI_FORMAT_R16G16B16A16_FLOAT
             || (format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());
         let mfc = outputs.len() as u32;
+        let frame_id = self.frame_id.fetch_add(1, Relaxed) + 1;
         let _held = crate::dlss::lock();
         let map = crate::dlss::Map { params: self.params as *mut crate::dlss::Params, layout: ngx.layout };
         for (i, out_res) in outputs.iter().enumerate() {
             let k = (i + 1) as u32;
             map.set_resource(c"DLSSG.Backbuffer", picture.as_raw());
-            map.set_resource(c"DLSSG.HUDLess", picture.as_raw());
-            map.set_resource(c"DLSSG.Depth", inputs.copies.depth.as_raw());
+            // `picture` is already HUD-less (VODKA composites HUD planes in `show`); leaving HUDLess null skips UI extraction.
+            map.set_resource(c"DLSSG.HUDLess", std::ptr::null_mut());
+            map.set_resource(c"DLSSG.Depth", depth_res);
             map.set_resource(c"DLSSG.MVecs", inputs.copies.vectors.as_raw());
             map.set_resource(c"DLSSG.OutputInterpolated", out_res.as_raw());
             map.set_resource(c"DLSSG.OutputReal", std::ptr::null_mut());
+            map.set_u64(c"DLSSG.BackbufferFrameID", frame_id);
             map.set_u32(c"DLSSG.MultiFrameCount", mfc);
             map.set_u32(c"DLSSG.MultiFrameIndex", k);
             map.set_u32(c"DLSSG.Reset", u32::from(reset));
@@ -1043,6 +1196,20 @@ impl D4rFgContext {
             map.set_pointer(c"DLSSG.ClipToLensClip", ident.as_ptr().cast());
             map.set_pointer(c"DLSSG.ClipToPrevClip", clip_to_prev.as_ptr().cast());
             map.set_pointer(c"DLSSG.PrevClipToClip", prev_to_clip.as_ptr().cast());
+            map.set_f32(c"DLSSG.CameraPosX", position[0]);
+            map.set_f32(c"DLSSG.CameraPosY", position[1]);
+            map.set_f32(c"DLSSG.CameraPosZ", position[2]);
+            map.set_f32(c"DLSSG.CameraUpX", up[0]);
+            map.set_f32(c"DLSSG.CameraUpY", up[1]);
+            map.set_f32(c"DLSSG.CameraUpZ", up[2]);
+            map.set_f32(c"DLSSG.CameraRightX", right[0]);
+            map.set_f32(c"DLSSG.CameraRightY", right[1]);
+            map.set_f32(c"DLSSG.CameraRightZ", right[2]);
+            map.set_f32(c"DLSSG.CameraFwdX", forward[0]);
+            map.set_f32(c"DLSSG.CameraFwdY", forward[1]);
+            map.set_f32(c"DLSSG.CameraFwdZ", forward[2]);
+            map.set_f32(c"DLSSG.CameraPinholeOffsetX", 0.0);
+            map.set_f32(c"DLSSG.CameraPinholeOffsetY", 0.0);
             map.set_f32(c"DLSSG.MvecScaleX", mvec_scale_x);
             map.set_f32(c"DLSSG.MvecScaleY", mvec_scale_y);
             map.set_f32(c"DLSSG.JitterOffsetX", inputs.jitter[0]);
@@ -1051,22 +1218,39 @@ impl D4rFgContext {
             map.set_f32(c"DLSSG.CameraFar", view.far);
             map.set_f32(c"DLSSG.CameraFOV", view.fov);
             map.set_f32(c"DLSSG.CameraAspectRatio", view.aspect);
+            map.set_f32(c"DLSSG.MinRelativeLinearDepthObjectSeparation", 40.0);
+            map.set_f32(c"DLSSG.MvecInvalidValue", f32::MAX);
             map.set_u32(c"DLSSG.ColorBuffersHDR", u32::from(hdr));
             map.set_u32(c"DLSSG.DepthInverted", u32::from(inputs.depth_inverted));
             map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
             map.set_u32(c"DLSSG.NotRenderingGameFrames", 0);
             map.set_u32(c"DLSSG.OrthoProjection", 0);
+            map.set_u32(c"DLSSG.InvertXAxis", 0);
+            map.set_u32(c"DLSSG.InvertYAxis", 0);
+            map.set_u32(c"DLSSG.DynamicResolution", 0);
+            map.set_u32(c"DLSSG.InternalWidth", inputs.render[0]);
+            map.set_u32(c"DLSSG.InternalHeight", inputs.render[1]);
             map.set_u32(c"DLSSG.MvecDilated", u32::from(inputs.vectors_at_output));
             map.set_u32(c"DLSSG.MvecJittered", u32::from(inputs.vectors_jittered));
             map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
+            map.set_u32(c"DLSSG.MVecsSubrectBaseX", 0);
+            map.set_u32(c"DLSSG.MVecsSubrectBaseY", 0);
             map.set_u32(c"DLSSG.MVecsSubrectWidth", inputs.vectors_size[0]);
             map.set_u32(c"DLSSG.MVecsSubrectHeight", inputs.vectors_size[1]);
+            map.set_u32(c"DLSSG.DepthSubrectBaseX", 0);
+            map.set_u32(c"DLSSG.DepthSubrectBaseY", 0);
             map.set_u32(c"DLSSG.DepthSubrectWidth", inputs.render[0]);
             map.set_u32(c"DLSSG.DepthSubrectHeight", inputs.render[1]);
-            map.set_u32(c"DLSSG.HUDLessSubrectWidth", size[0]);
-            map.set_u32(c"DLSSG.HUDLessSubrectHeight", size[1]);
+            map.set_u32(c"DLSSG.BackbufferSubrectBaseX", 0);
+            map.set_u32(c"DLSSG.BackbufferSubrectBaseY", 0);
+            map.set_u32(c"DLSSG.BackbufferSubrectWidth", size[0]);
+            map.set_u32(c"DLSSG.BackbufferSubrectHeight", size[1]);
+            map.set_u32(c"DLSSG.InputBackbufferSubrectBaseX", 0);
+            map.set_u32(c"DLSSG.InputBackbufferSubrectBaseY", 0);
             map.set_u32(c"DLSSG.InputBackbufferSubrectWidth", size[0]);
             map.set_u32(c"DLSSG.InputBackbufferSubrectHeight", size[1]);
+            map.set_u32(c"DLSSG.OutputInterpolatedSubrectBaseX", 0);
+            map.set_u32(c"DLSSG.OutputInterpolatedSubrectBaseY", 0);
             map.set_u32(c"DLSSG.OutputInterpolatedSubrectWidth", size[0]);
             map.set_u32(c"DLSSG.OutputInterpolatedSubrectHeight", size[1]);
             // SAFETY: open direct command list, live handle, live parameter map.
@@ -1130,6 +1314,8 @@ struct Presenting {
     anchor: Option<(u64, Instant)>,
     /// Closed-loop GPU-work-midpoint pacer for single-queue 2x FG (`LARP_FG_MIDFRAME`).
     mid: Midframe,
+    /// Fence values of title frames submitted through FG, for `reflex::gpu_landed`.
+    frame_fences: VecDeque<u64>,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -1312,13 +1498,33 @@ impl Presenting {
             failures: 0,
             anchor: None,
             mid: Midframe::new(),
+            frame_fences: VecDeque::new(),
         })
+    }
+
+    fn note_frame_fence(&mut self) {
+        while self.frame_fences.len() >= 6 {
+            self.frame_fences.pop_front();
+        }
+        self.frame_fences.push_back(self.sent);
+    }
+
+    fn poll_landed(&mut self, finished: u64) {
+        if self.frame_fences.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        while self.frame_fences.front().is_some_and(|&v| v <= finished) {
+            self.frame_fences.pop_front();
+            crate::reflex::gpu_landed(now);
+        }
     }
 
     fn reap(&mut self) -> u64 {
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
         self.retiring.retain(|(value, _)| *value > finished);
+        self.poll_landed(finished);
         finished
     }
 
@@ -1428,7 +1634,7 @@ impl Presenting {
                     }
                 }
                 if crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
@@ -1439,12 +1645,13 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
+            self.present(matches!(shown, Shown::Generated(_)));
         }
     }
 
-    fn present(&self) {
+    fn present(&self, interpolated: bool) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
+        crate::antilag2::set_frame_gen_frame_type(interpolated);
         let (sync_interval, flags) = crate::host::present_params();
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
         crate::host::presented(unsafe { self.swap_chain.Present(sync_interval, flags) });
@@ -1908,6 +2115,7 @@ pub(crate) fn present(
         p.anew = true;
         p.earlier = Some(view);
         p.show(host, Shown::Kept);
+        p.note_frame_fence();
         return true;
     }
     if feature.is_none() || failure.is_some() {
@@ -1929,17 +2137,25 @@ pub(crate) fn present(
         p.anew = true;
         p.earlier = None;
         p.show(host, Shown::Kept);
+        p.note_frame_fence();
         return true;
     }
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
+    if generator == Generator::Dlss && reset {
+        // First evaluated frame seeded DLSS-G's history; show the real frame without flashing an un-seeded interpolation.
+        p.show(host, Shown::Kept);
+        p.note_frame_fence();
+        return true;
+    }
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time (or GPU midpoint under single-queue RADV).
     let before = p.sent;
     p.show(host, Shown::Generated(0));
+    p.note_frame_fence();
     if midframe_on() {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
@@ -2394,6 +2610,7 @@ pub(crate) fn before_resize() {
     let mut presenting = held(&PRESENTING);
     let Some(p) = presenting.as_mut() else { return };
     p.mid.observe.clear();
+    p.frame_fences.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anchor = None;
@@ -2408,16 +2625,21 @@ fn pacer() {
     let Some(host) = crate::host::host() else { return };
     let mut presenting = held(&PRESENTING);
     loop {
-        if let Some(p) = presenting.as_mut()
-            && midframe_on()
-        {
-            p.mid.drain_completed(&p.fence);
+        if let Some(p) = presenting.as_mut() {
+            // SAFETY: our fence.
+            let done = unsafe { p.fence.GetCompletedValue() };
+            p.poll_landed(done);
+            if midframe_on() {
+                p.mid.drain_completed(&p.fence);
+            }
         }
         if let Some(p) = presenting.as_mut()
             && let Some((value, since)) = p.anchor
         {
             // SAFETY: our fence.
-            let made = unsafe { p.fence.GetCompletedValue() } >= value;
+            let done = unsafe { p.fence.GetCompletedValue() };
+            p.poll_landed(done);
+            let made = done >= value;
             let took = since.elapsed();
             let each = (p.waiting.len() as u32).max(generated_each()).max(1);
             let most = anchor_wait_cap(p.interval, each);
@@ -2445,7 +2667,7 @@ fn pacer() {
                 }
             } else {
                 presenting = WAITING
-                    .wait_timeout(presenting, Duration::from_micros(500))
+                    .wait_timeout(presenting, Duration::from_micros(250))
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
                 continue;
@@ -2543,5 +2765,23 @@ mod tests {
         in_flight.pop();
         assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
         assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
+    }
+
+    #[test]
+    fn r32_depth_copy_matches_typeless_depth_formats() {
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
+        };
+        assert!(super::needs_r32_depth_copy(DXGI_FORMAT_R32G8X24_TYPELESS));
+        assert!(super::needs_r32_depth_copy(DXGI_FORMAT_D32_FLOAT));
+        assert!(!super::needs_r32_depth_copy(DXGI_FORMAT_R32_FLOAT));
+        assert!(!super::needs_r32_depth_copy(DXGI_FORMAT_R8G8B8A8_UNORM));
+    }
+
+    #[test]
+    fn d4r_mvec_scale_stays_in_pixel_units() {
+        assert_eq!(super::d4r_mvec_scale([0.0, 0.0]), [1.0, 1.0]);
+        assert_eq!(super::d4r_mvec_scale([1.0, 1.0]), [1.0, 1.0]);
+        assert_eq!(super::d4r_mvec_scale([-1.0, 2.0]), [-1.0, 2.0]);
     }
 }

@@ -236,8 +236,8 @@ fn wrap_linux_umu_batch(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let pid = std::process::id();
-    let batch_path = logs_dir.join(format!("vodka-run-{pid}-{stamp}.cmd"));
-    let live_log = logs_dir.join(format!("vodka-live-{pid}-{stamp}.log"));
+    let batch_path = logs_dir.join(format!("fefp-run-{pid}-{stamp}.cmd"));
+    let live_log = logs_dir.join(format!("fefp-live-{pid}-{stamp}.log"));
     File::create(&live_log).with_context(|| format!("Creating {}", live_log.display()))?;
 
     let root_win = to_wine_path(root);
@@ -440,6 +440,7 @@ pub fn find_umu_run() -> Option<PathBuf> {
 pub fn resolve_fsr_dir(root: &Path, game_dir: &Path) -> PathBuf {
     let mut candidates = vec![root.join("fsr"), game_dir.join("bin").join("fsr")];
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".local/share/fefp/fsr"));
         candidates.push(home.join(".local/share/vodka/fsr"));
         candidates.push(home.join(".local/share/larp/fsr"));
     }
@@ -459,9 +460,8 @@ pub fn prefix_has_vodka_win11(prefix: &Path) -> bool {
         for line in text.lines() {
             let t = line.trim();
             if t.starts_with('[') {
-                in_section = t
-                    .to_ascii_lowercase()
-                    .contains("software\\\\wine\\\\appdefaults\\\\vodka.exe");
+                let lower = t.to_ascii_lowercase();
+                in_section = lower.contains("software\\\\wine\\\\appdefaults\\\\fefp.exe");
                 continue;
             }
             if in_section && t.eq_ignore_ascii_case("\"version\"=\"win11\"") {
@@ -515,7 +515,7 @@ pub fn apply_vodka_win11_appdefault(config: &Config) -> Result<bool> {
         .args([
             "reg",
             "add",
-            r"HKCU\Software\Wine\AppDefaults\vodka.exe",
+            r"HKCU\Software\Wine\AppDefaults\fefp.exe",
             "/v",
             "Version",
             "/t",
@@ -531,7 +531,7 @@ pub fn apply_vodka_win11_appdefault(config: &Config) -> Result<bool> {
         .context("Running reg add in Proton prefix")?;
     ensure!(
         status.success(),
-        "Proton reg add for vodka.exe=win11 failed (exit {:?})",
+        "Proton reg add for fefp.exe=win11 failed (exit {:?})",
         status.code()
     );
     Ok(true)
@@ -1028,6 +1028,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                     .env("NVXRT_TEX", "hw")
                     .env("NVXRT_ACC", "fast")
                     .env("NVXRT_SHADOW", "b,c,r")
+                    .env("NVXRT_GROUPS", "0")
                     .env("D4R_FG_BACKEND", "dlssg")
                     .env("D4R_DLSSG_ENABLED", "1")
                     .env(
@@ -1471,9 +1472,9 @@ impl Runner {
                 #[cfg(target_os = "linux")]
                 {
                     match apply_vodka_win11_appdefault(config) {
-                        Ok(true) => output.note("Registered HKCU\\Software\\Wine\\AppDefaults\\vodka.exe = win11 for AMD FSR Frame Generation."),
+                        Ok(true) => output.note("Registered HKCU\\Software\\Wine\\AppDefaults\\fefp.exe = win11 for AMD FSR Frame Generation."),
                         Ok(false) => {}
-                        Err(err) => output.note(format!("Note: could not verify vodka.exe Win11 AppDefaults ({err:#}); continuing.")),
+                        Err(err) => output.note(format!("Note: could not verify fefp.exe Win11 AppDefaults ({err:#}); continuing.")),
                     }
                 }
             }
@@ -1488,7 +1489,17 @@ impl Runner {
                 first.arg("nvprofile");
             }
         };
-        let report = self.execute(first, root, logs_dir, output, kind == Kind::Play && config.launch.auto_minimize)?;
+        let mut report = self.execute(first, root, logs_dir, output, kind == Kind::Play && config.launch.auto_minimize)?;
+        // F10 "Restart game now" exits vodka.exe with code 42 after saving settings.ini.
+        while kind == Kind::Play
+            && report.exit_code() == Some(42)
+            && !self.active.lock().unwrap().cancelled
+        {
+            output.message("Restarting game to apply saved settings…");
+            output.note("Settings saved in F10 menu — relaunching fefp.exe automatically.");
+            let next = prepare_command(config, root, kind)?;
+            report = self.execute(next, root, logs_dir, output, config.launch.auto_minimize)?;
+        }
         if kind == Kind::Profile
             && report.exit_code() == Some(2)
             && !self.active.lock().unwrap().cancelled

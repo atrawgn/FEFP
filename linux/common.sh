@@ -535,7 +535,7 @@ vodka_enable_d4r_fg_env() {
     *) export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}VK_LAYER_NVXRT_nvx" ;;
   esac
   export NVXRT_ENABLE=1 NVXRT_CACHE="$cache" NVXRT_LOG="$d4r_dir/d4r/fg/dlssg/nvxrt.log"
-  export NVXRT_TEX=hw NVXRT_ACC=fast NVXRT_SHADOW=b,c,r
+  export NVXRT_TEX=hw NVXRT_ACC=fast NVXRT_SHADOW=b,c,r NVXRT_GROUPS="${NVXRT_GROUPS:-0}"
   export D4R_FG_BACKEND=dlssg D4R_DLSSG_ENABLED=1
   if vodka_has_rdna4; then export D4R_DLSSG_LITE=0; else export D4R_DLSSG_LITE=1; fi
 }

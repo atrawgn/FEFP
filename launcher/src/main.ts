@@ -122,6 +122,10 @@ const TITLE_CASE: Values = {
   high: 'High',
   ultra: 'Ultra',
   full: 'Full',
+  'top-left': 'Top-Left',
+  'top-right': 'Top-Right',
+  'bottom-left': 'Bottom-Left',
+  'bottom-right': 'Bottom-Right',
 }
 
 const MAX_LOG_LINES = 8000
@@ -288,6 +292,8 @@ const NVIDIA_ONLY_FIELDS = new Set([
   'mfgUnlocker',
 ])
 
+const AMD_ONLY_FIELDS = new Set(['anti_lag'])
+
 const D4R_OPTION_LABEL = 'D4R (DLSS)'
 
 function upscalerOptions(): SegmentedOption[] {
@@ -421,7 +427,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
   const isPagefileOom = /^Windows ran out of virtual memory \/ pagefile/i.test(raw)
   const gpuCode = /^GPU (?:failure|Driver Reset \/ Device Removed) \(0x(887a000[567])\)/i.exec(raw)?.[1]
   const isVramOom = /^Out of VRAM\b/i.test(raw)
-  if (/internal VODKA error|0xc0000409/i.test(raw) && !isVramOom) {
+  if (/internal (?:VODKA|FEFP) error|0xc0000409/i.test(raw) && !isVramOom) {
     return { text: raw, actions: [{ label: 'Open Logs Folder', action: 'open-logs' }] }
   }
   const missingFixes = setupChecks.filter(isBulkSetupFix)
@@ -721,7 +727,7 @@ function getPageTitleHtml(): string {
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return tx('Playing')
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
-  if (!ready) return tx('Set up VODKA')
+  if (!ready) return tx('Set up FEFP')
   return esc(t('Ready to play'))
 }
 
@@ -730,9 +736,9 @@ function getTopbarSubtitle(): string {
     case 'Play':
       return ready
         ? (isLinuxHost()
-            ? `VODKA v${boot?.appVersion ?? ''} · Linux / AMD · ${t('Changes save automatically')}`
+            ? `FEFP v${boot?.appVersion ?? ''} · Linux / AMD · ${t('Changes save automatically')}`
             : t('Changes save automatically'))
-        : t('Select the game folder and vodka.exe.')
+        : t('Select the game folder and fefp.exe.')
     case 'Setup':
       return t('Check your PC for common problems.')
     case 'Settings':
@@ -863,8 +869,11 @@ function updateChrome(): void {
 
   const titleEl = el('topbar-title')
   const metaEl = el('topbar-meta')
+  const pageHead = document.querySelector<HTMLElement>('.page-head')
+  if (pageHead) pageHead.classList.toggle('is-hero-hidden', tab === 'Play' && ready)
   if (titleEl) titleEl.innerHTML = getPageTitleHtml()
   if (metaEl) metaEl.textContent = getTopbarSubtitle()
+  updateFefpHeroDeck()
   updateTopbarLiveChip()
   updatePaletteTrigger()
 
@@ -1133,7 +1142,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>${tx('Locate vodka.exe')}</strong>
+            <strong>${tx('Locate fefp.exe')}</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? backendText(pathStates.larpExe.detail) : t('Found automatically when placed beside the launcher'),
             )}</small>
@@ -1413,7 +1422,156 @@ function renderQuickGraphicsInner(): string {
 function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
   if (host) host.innerHTML = renderQuickGraphicsInner()
+  updateFefpHeroDeck()
   updateChrome()
+}
+
+type PlayProfileId = 'competitive' | 'balanced' | 'fidelity'
+
+function detectActivePlayProfile(): PlayProfileId | null {
+  const fg = settingValue('frame_generation')
+  const fgOff = fg === 'default' || fg === 'off'
+  const mode = settingValue('upscaler_mode')
+  const fps = settingValue('frame_rate')
+  if (fgOff && (mode === 'performance' || mode === 'balanced')) return 'competitive'
+  if (fg === '2x' && mode === 'quality' && (fps === '60' || fps === 'default')) return 'balanced'
+  if (config.launch.console === 'series-x' && !fgOff && (mode === 'quality' || mode === 'native' || mode === 'ultra quality')) {
+    return 'fidelity'
+  }
+  return null
+}
+
+function renderFefpHeroInner(): string {
+  const gpuShort = compactGpuName(hardware?.gpu)
+  const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
+  const up = settingValue('upscaler')
+  const upMode = displayChoice('upscaler_mode')
+  const upName =
+    up === 'd4r'
+      ? 'D4R · DLSS'
+      : up === 'default'
+        ? isNvidiaGpu()
+          ? 'DLSS'
+          : isAmdGpu() && config.launch.fsr4Upgrade
+            ? 'FSR 4'
+            : 'FSR'
+        : up === 'fsr' && isAmdGpu() && isLinuxHost() && config.launch.fsr4Upgrade
+          ? 'FSR 4'
+          : up === 'off'
+            ? 'TAAU'
+            : up.toUpperCase()
+  const upPill = `${upName} · ${formatChoiceLabel(upMode)}`
+  const fg = settingValue('frame_generation')
+  const fgGen = settingValue('frame_generator')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const fgPill = fgActive
+    ? `${fgGen === 'dlss' && isAmdGpu() ? 'D4R' : fgGen === 'default' ? 'Auto' : fgGen.toUpperCase()} FG ${formatChoiceLabel(fg)}`
+    : 'FG Off'
+  const lowLatPill = isAmdGpu()
+    ? settingValue('anti_lag') === 'off'
+      ? 'Anti-Lag 2 Off'
+      : 'Anti-Lag 2 Ready'
+    : settingValue('reflex') === 'off'
+      ? 'Reflex Off'
+      : `Reflex ${formatChoiceLabel(settingValue('reflex'))}`
+  const activeProfile = detectActivePlayProfile()
+  const isPlaying = Boolean(process?.active && process.kind === 'play')
+  const statusLabel = isPlaying ? t('Playing') : t('Ready to play')
+  const eyebrowStatus = isPlaying ? 'LIVE SESSION' : isLinuxHost() ? 'LINUX · PROTON' : 'WINDOWS · D3D12'
+
+  return `
+    <div class="fefp-hero-main">
+      <div>
+        <div class="fefp-hero-eyebrow">
+          <span>FEFP v${esc(boot?.appVersion ?? '1.0.0')}</span>
+          <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
+        </div>
+        <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
+        <p class="fefp-hero-sub">${esc(gpuShort)}${vram ? ` · ${esc(vram)}` : ''} · ${esc(config.launch.console === 'series-x' ? 'Series X' : 'Series S')}</p>
+      </div>
+      <div class="fefp-stack-pills">
+        <span class="fefp-pill is-accent">${esc(upPill)}</span>
+        <span class="fefp-pill">${esc(fgPill)}</span>
+        <span class="fefp-pill is-ok">${esc(lowLatPill)}</span>
+      </div>
+    </div>
+    <div class="fefp-profiles">
+      <span class="fefp-profiles-label">One-Click Profiles</span>
+      <div class="fefp-profile-grid">
+        <button type="button" class="fefp-profile-btn" data-play-profile="competitive" aria-pressed="${activeProfile === 'competitive'}">
+          <strong>Competitive</strong>
+          <small>Lowest latency · FG Off</small>
+        </button>
+        <button type="button" class="fefp-profile-btn" data-play-profile="balanced" aria-pressed="${activeProfile === 'balanced'}">
+          <strong>Balanced</strong>
+          <small>Quality · 2× FG · 60 cap</small>
+        </button>
+        <button type="button" class="fefp-profile-btn" data-play-profile="fidelity" aria-pressed="${activeProfile === 'fidelity'}">
+          <strong>Max Fidelity</strong>
+          <small>Series X · Crisp + FG</small>
+        </button>
+      </div>
+    </div>`
+}
+
+function updateFefpHeroDeck(): void {
+  const hero = el('fefp-hero')
+  if (hero) hero.innerHTML = renderFefpHeroInner()
+}
+
+function applyPlayProfile(profile: PlayProfileId): void {
+  const nvidia = isNvidiaGpu()
+  const amdLinux = isAmdGpu() && isLinuxHost()
+  const d4rReady = amdLinux && packages.some(p => p.id === 'd4r' && p.status !== 'Missing')
+  const bestUp = nvidia ? 'dlss' : d4rReady ? 'd4r' : 'fsr'
+  const bestGen = nvidia || d4rReady ? 'dlss' : 'fsr'
+
+  let launchDirty = false
+  if (amdLinux && !config.launch.fsr4Upgrade) {
+    config.launch.fsr4Upgrade = true
+    launchDirty = true
+  }
+
+  if (profile === 'competitive') {
+    pendingSettingWrites.upscaler = bestUp
+    pendingSettingWrites.upscaler_mode = 'performance'
+    pendingSettingWrites.frame_generation = 'off'
+    pendingSettingWrites.frame_rate = 'default'
+    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+    else pendingSettingWrites.reflex = 'boost'
+    Object.assign(values, pendingSettingWrites)
+    if (launchDirty) void saveConfig().catch(() => undefined)
+    void flushSettingWrites('Competitive')
+  } else if (profile === 'balanced') {
+    pendingSettingWrites.upscaler = bestUp
+    pendingSettingWrites.upscaler_mode = 'quality'
+    pendingSettingWrites.frame_generation = '2x'
+    pendingSettingWrites.frame_generator = bestGen
+    pendingSettingWrites.frame_rate = '60'
+    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+    else pendingSettingWrites.reflex = 'on'
+    Object.assign(values, pendingSettingWrites)
+    if (launchDirty) void saveConfig().catch(() => undefined)
+    void flushSettingWrites('Balanced')
+  } else {
+    if (config.launch.console !== 'series-x') {
+      config.launch.console = 'series-x'
+      launchDirty = true
+    }
+    pendingSettingWrites.upscaler = bestUp
+    pendingSettingWrites.upscaler_mode = 'quality'
+    pendingSettingWrites.frame_generation = bestGen === 'dlss' ? '3x' : '2x'
+    pendingSettingWrites.frame_generator = bestGen
+    pendingSettingWrites.frame_rate = '60'
+    pendingSettingWrites.texture_detail = 'default'
+    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+    else pendingSettingWrites.reflex = 'on'
+    Object.assign(values, pendingSettingWrites)
+    if (launchDirty) void saveConfig('Series X').catch(() => undefined)
+    void flushSettingWrites('Max Fidelity')
+  }
+
+  refreshSettingsViewPreservingFocus()
 }
 
 function renderFactsBarInner(): string {
@@ -1466,6 +1624,7 @@ function renderPlay(): string {
 
   return `
     <div class="play-stack">
+      <section class="fefp-hero" id="fefp-hero" aria-label="FEFP Command Deck">${renderFefpHeroInner()}</section>
       <section class="live-panel" id="hero-telemetry" aria-label="${tx('Live game stats')}" hidden>
         <div class="live-stat">
           <span class="live-stat-label">${tx('Frame rate')}</span>
@@ -2397,8 +2556,67 @@ function drawSettingsTabContent(): void {
   // Update Reset Tab button label/visibility
   const resetBtn = el<HTMLButtonElement>('reset-tab-btn')
   if (resetBtn) {
-    resetBtn.hidden = settingsTab === 'game'
+    resetBtn.hidden = settingsTab === 'game' || Boolean(search.trim())
   }
+
+  // Global search across all settings tabs when query is active
+  const globalQuery = search.trim()
+  const searchClear = el<HTMLButtonElement>('global-search-clear')
+  if (searchClear) searchClear.hidden = !globalQuery
+  const searchCountEl = el('global-search-count')
+  if (globalQuery && settingsTab !== 'advanced') {
+    const words = globalQuery.toLowerCase().split(/\s+/).filter(Boolean)
+    const hit = (...parts: string[]): boolean => {
+      const hay = parts.map(part => `${part} ${t(part)}`).join(' ').toLowerCase()
+      return words.every(w => hay.includes(w))
+    }
+    const allKeys = [
+      ...graphicsTabFields,
+      ...postfxFields,
+      ...worldFields,
+      ...upscalingTabFields,
+      ...gameTabLaunchFields,
+      ...(isLinuxHost() ? linuxLaunchFields : []),
+      ...advancedEngineFields,
+      ...advancedOverrideFields,
+    ].filter((key, idx, arr) => {
+      if (arr.indexOf(key) !== idx) return false
+      if (isNvidiaGpu() && AMD_ONLY_FIELDS.has(key)) return false
+      if (!isNvidiaGpu() && NVIDIA_ONLY_FIELDS.has(key)) return false
+      return true
+    })
+    let matchCount = 0
+    const matchedRows = allKeys
+      .map(key => {
+        const def = definitions.get(key)
+        if (def && hit(key, def.label, def.description, friendlyDescriptions[key] ?? '', ...(segmentedTitleControls[key] ?? []).map(i => i.label), ...def.choices)) {
+          matchCount++
+          return renderTitleSettingRow(def)
+        }
+        const lf = launchFields.find(f => f.key === key)
+        if (lf && hit(key, lf.label, lf.description, ...(lf.choices?.map(c => c[1]) ?? []))) {
+          matchCount++
+          return renderLaunchFieldRow(lf)
+        }
+        return ''
+      })
+      .join('')
+    const expRows = [...definitions.values()]
+      .filter(def => def.advanced && hit(def.key, def.label, def.description, ...def.choices))
+      .map(def => {
+        matchCount++
+        return renderTitleSettingRow(def)
+      })
+      .join('')
+    if (searchCountEl) searchCountEl.textContent = `${matchCount}`
+    host.innerHTML = matchCount
+      ? `
+        ${matchedRows ? `<div class="flat-rows">${matchedRows}</div>` : ''}
+        ${expRows ? `<div class="adv-section"><h3 class="adv-section-title">${tx('Experimental graphics')}</h3><div class="flat-rows">${expRows}</div></div>` : ''}`
+      : `<div class="empty-state">${tx('No advanced settings match “{0}”.', globalQuery)}</div>`
+    return
+  }
+  if (searchCountEl) searchCountEl.textContent = ''
 
   if (settingsTab === 'graphics') {
     host.innerHTML = `
@@ -2416,7 +2634,7 @@ function drawSettingsTabContent(): void {
 
   if (settingsTab === 'upscaling') {
     const visibleFields = isNvidiaGpu()
-      ? upscalingTabFields
+      ? upscalingTabFields.filter(key => !AMD_ONLY_FIELDS.has(key))
       : upscalingTabFields.filter(key => !NVIDIA_ONLY_FIELDS.has(key))
     host.innerHTML = `
       ${renderUpscalingCallout()}
@@ -2599,6 +2817,18 @@ function drawSettingsTabContent(): void {
 function renderSettings(): string {
   return `
     <div class="settings-shell">
+      <div class="fefp-settings-search">
+        <div class="search-wrap">
+          <span class="search-icon">${icons.search}</span>
+          <input type="text" class="input" id="global-setting-search" value="${esc(search)}"
+            placeholder="${tx('Filter advanced & engine settings…')}" autocomplete="off" spellcheck="false" aria-label="${tx('Filter advanced settings')}">
+          <button type="button" class="search-clear" id="global-search-clear" data-action="clear-search" aria-label="${tx('Clear search')}"${search ? '' : ' hidden'}>${icons.close}</button>
+        </div>
+        <span class="fefp-search-count" id="global-search-count"></span>
+        <button type="button" class="btn sm ghost" data-action="reload-settings" title="${tx('Reload settings.ini from disk')}">
+          ${icons.refresh}<span>${tx('Reload INI')}</span>
+        </button>
+      </div>
       <div class="tabs-row">
         <div class="underline-tabs" role="tablist" aria-label="${tx('Settings categories')}">
           ${settingsTabs
@@ -2739,7 +2969,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure vodka.exe first to inspect runtimes.')}</div>`
+    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure fefp.exe first to inspect runtimes.')}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2753,7 +2983,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure vodka.exe to set runtime directory'))}</span>
+            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure fefp.exe to set runtime directory'))}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="${tx('Copy runtime folder path')}" aria-label="${tx('Copy runtime folder path')}">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -3077,7 +3307,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'sumud'
   }
 }
 
@@ -3121,7 +3351,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'sumud'
   }
 
   scheduleColorSave()
@@ -3801,7 +4031,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">${tx('Coming from LarpCity?')}</span>
         </div>
-        <p class="runtime-detail">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+        <p class="runtime-detail">${tx('Bring your story saves over. Your current FEFP saves are backed up first, never deleted.')}</p>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>${tx('Pick folder')}</span></button>
@@ -3908,7 +4138,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('sumud')
       applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -3930,7 +4160,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'clear-search': {
       search = ''
-      const inp = el<HTMLInputElement>('setting-search')
+      const inp = el<HTMLInputElement>('global-setting-search') ?? el<HTMLInputElement>('setting-search')
       if (inp) {
         inp.value = ''
         inp.focus()
@@ -4088,7 +4318,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.0'
+  const version = boot?.appVersion || '1.0.0'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -4099,12 +4329,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
-      railBtn.title = t('VODKA v{0} is available — click to install', updateInfo.latestVersion)
+      railBtn.title = t('FEFP v{0} is available — click to install', updateInfo.latestVersion)
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
-      railBtn.title = isLinuxHost()
-        ? `VODKA v${version} — check for updates (GitHub: atrawgn/new-larp)`
-        : t('VODKA v{0} — check for updates (GitHub, mirror git.gtahub.st)', version)
+      railBtn.title = `FEFP v${version} — GitHub: atrawgn/FEFP`
     }
   }
 
@@ -4144,7 +4372,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>${tx('VODKA v{0} is available', updateInfo.latestVersion)}</strong>
+          <strong>${tx('FEFP v{0} is available', updateInfo.latestVersion)}</strong>
           <small>${tx('Installed v{0}{1} · Verified with SHA-256 from {2}', updateInfo.currentVersion, sizeText, updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -4172,7 +4400,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(t('VODKA v{0} is up to date.', info.currentVersion))
+      setNotice(t('FEFP v{0} is up to date.', info.currentVersion))
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -4185,7 +4413,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice(t('Stop VODKA before installing an update.'), true)
+    setNotice(t('Stop FEFP before installing an update.'), true)
     return
   }
   if (runtimeBusy) {
@@ -4282,6 +4510,8 @@ function wireEvents(): void {
         drawSettingsTabContent()
         const canvas = el('canvas')
         if (canvas) canvas.scrollTop = 0
+      } else if (button.dataset.playProfile) {
+        applyPlayProfile(button.dataset.playProfile as PlayProfileId)
       } else if (button.dataset.action) {
         await runAction(button.dataset.action, button)
       } else if (button.dataset.pick) {
@@ -4382,16 +4612,20 @@ function wireEvents(): void {
   app.addEventListener('input', event => {
     const target = event.target as HTMLInputElement
 
-    if (target.id === 'setting-search') {
+    if (target.id === 'setting-search' || target.id === 'global-setting-search') {
+      const activeId = target.id
       if (!search.trim()) untestedOpen = !!el<HTMLDetailsElement>('advanced-disclosure')?.open
       search = target.value
       const caret = target.selectionStart
       drawSettingsTabContent()
-      const nextInp = el<HTMLInputElement>('setting-search')
+      const nextInp = el<HTMLInputElement>(activeId)
       if (nextInp) {
         nextInp.focus()
         if (caret != null) nextInp.setSelectionRange(caret, caret)
       }
+      const otherId = activeId === 'global-setting-search' ? 'setting-search' : 'global-setting-search'
+      const otherInp = el<HTMLInputElement>(otherId)
+      if (otherInp && otherInp.value !== search) otherInp.value = search
     } else if (target.dataset.slider) {
       const key = target.dataset.slider
       const idx = Number.parseInt(target.value, 10)
@@ -4492,14 +4726,13 @@ function wireEvents(): void {
 
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
-      settingsTab = 'advanced'
       if (tab !== 'Settings') selectTab('Settings')
       else drawSettingsTabContent()
-      el<HTMLInputElement>('setting-search')?.focus()
+      el<HTMLInputElement>('global-setting-search')?.focus()
       return
     }
 
-    if (!(event.target instanceof HTMLElement) || !event.target.closest('.rail-nav[role="tablist"]')) return
+    if (!(event.target instanceof HTMLElement) || !event.target.closest('.fefp-nav[role="tablist"]')) return
     const tabIds = TABS.map(t => t.id)
     const index = tabIds.indexOf(tab)
     switch (event.key) {
@@ -4590,7 +4823,7 @@ function wireEvents(): void {
  * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
  * ============================================================================ */
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'fefp.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
   ['auto', 'Auto'],
   ['0.9', '90%'],
@@ -4602,7 +4835,7 @@ let appliedZoom = 0
 
 function readUiScale(): string {
   try {
-    const value = localStorage.getItem(UI_SCALE_KEY)
+    const value = localStorage.getItem(UI_SCALE_KEY) ?? localStorage.getItem('vodka.uiScale')
     return value && UI_SCALE_CHOICES.some(([v]) => v === value) ? value : 'auto'
   } catch {
     return 'auto'
@@ -4668,53 +4901,49 @@ async function syncWindowMaxState(): Promise<void> {
 function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" aria-label="${tx('Window controls')}">
-          <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+      <div class="fefp-ribbon" aria-hidden="true"></div>
+      <header class="fefp-header" data-tauri-drag-region>
+        <div class="fefp-brand" data-tauri-drag-region aria-label="FEFP">
+          <span class="fefp-brand-mark" data-tauri-drag-region>${icons.brand}</span>
+          <span class="fefp-brand-word" data-tauri-drag-region>FEFP</span>
         </div>
-      </div>
 
-      <div class="shell">
-        <aside class="rail" aria-label="${tx('Launcher navigation')}">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>${tx('by skuza')}</span>
-          </div>
-          <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
-            ${TABS.map(
-              item => `
-              <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
-                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
-                ${item.icon}
-                <span class="nav-label">${tx(item.label)}</span>
-                <span class="nav-meta">
-                  ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
-                  ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-                  ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
-                </span>
-              </button>`,
-            ).join('')}
-          </nav>
-          <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="${tx('Join the VODKA server on Fluxer')}">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="${tx('Support VODKA on Ko-fi')}">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates (GitHub, mirror git.gtahub.st)')}">
-              <span class="rail-update-ver">v0.2.0</span>
-              <span class="rail-update-label">${tx('Check updates')}</span>
-            </button>
-          </div>
-        </aside>
+        <nav class="fefp-nav" role="tablist" aria-orientation="horizontal" aria-label="${tx('Primary views')}">
+          ${TABS.map(
+            item => `
+            <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
+              data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
+              ${item.icon}
+              <span class="nav-label">${tx(item.label)}</span>
+              <span class="nav-meta">
+                ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
+                ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
+                ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
+              </span>
+            </button>`,
+          ).join('')}
+        </nav>
 
+        <div class="fefp-header-right">
+          <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
+            <span class="rail-update-ver">v1.0.0</span>
+            <span class="rail-update-label">${tx('Check updates')}</span>
+          </button>
+          <button type="button" class="fefp-icon-btn" data-action="open-palette" title="${tx('Palette Studio')}" aria-label="${tx('Palette Studio')}">
+            ${icons.palette}
+          </button>
+          <button type="button" class="fefp-icon-btn" data-action="open-link" data-link="github" title="GitHub · atrawgn/FEFP" aria-label="GitHub">
+            ${icons.github}
+          </button>
+          <div class="win-controls" aria-label="${tx('Window controls')}">
+            <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
+            <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="shell fefp-shell">
         <div class="workspace">
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
@@ -4722,7 +4951,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('FEFP update')}" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4874,8 +5103,8 @@ async function main(): Promise<void> {
   // First start: open PC Setup once so new users see the recommended fixes.
   let setupSeen = true
   try {
-    setupSeen = localStorage.getItem('vodka.setupSeen') === '1'
-    localStorage.setItem('vodka.setupSeen', '1')
+    setupSeen = localStorage.getItem('fefp.setupSeen') === '1' || localStorage.getItem('vodka.setupSeen') === '1'
+    localStorage.setItem('fefp.setupSeen', '1')
   } catch {
     // No storage: skip the first-run jump.
   }

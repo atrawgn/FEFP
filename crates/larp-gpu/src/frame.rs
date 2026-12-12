@@ -44,7 +44,7 @@ fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
 
 /// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
 /// `wait` is zero.
-fn sleep_then_spin(wait: Duration) {
+pub(crate) fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
         return;
     }

@@ -28,6 +28,10 @@ pub const TOGGLE: u32 = 0x100;
 /// F7 switches the `first_person` option even when the menu is closed.
 pub const FIRST_PERSON: u32 = 0x200;
 
+/// Exit code emitted when the user chooses "Restart game now" in F10 so the
+/// launcher automatically relaunches `vodka.exe` with the saved settings.
+const EXIT_RESTART: i32 = 42;
+
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
@@ -36,17 +40,21 @@ const REPEAT_EVERY: Duration = Duration::from_millis(90);
 const COLUMNS: u16 = 76;
 /// Options shown at once; the list scrolls past them.
 const VISIBLE: usize = 14;
-const LABEL_AT: u16 = 2;
-const VALUE_AT: u16 = 34;
-const WHEN_AT: u16 = 60;
+const LABEL_AT: u16 = 3;
+const VALUE_AT: u16 = 35;
+const WHEN_AT: u16 = 61;
 /// Rows of the selected option's description.
 const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
-const CONTROLS_PAGE: usize = 2;
-const PAGE_COUNT: usize = 3;
+const DISPLAY_PAGE: usize = 0;
+const UPSCALING_PAGE: usize = 1;
+const VISUALS_PAGE: usize = 2;
+const CONTROLS_PAGE: usize = 3;
+const UNTESTED_PAGE: usize = 4;
+const APPLY_PAGE: usize = 5;
+const PAGE_COUNT: usize = 6;
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -126,13 +134,92 @@ pub(super) struct Menu {
     swallow: bool,
     /// A line for the next panel (status / feedback note).
     note: Option<String>,
+    /// When `Some(idx)`, showing the Save & Restart confirmation table
+    /// (`0` = Restart now, `1` = Continue playing).
+    confirm_restart: Option<usize>,
+    /// Pending restart count the user already chose "Continue playing" for
+    /// (so closing F10 later without new restart edits does not re-prompt).
+    dismissed_restart: usize,
+}
+
+/// Returns `(label, running, saved)` for every option whose saved value
+/// differs from the running session and requires a restart to take effect.
+fn pending_restart(s: &State) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for opt in &s.opts {
+        if opt.env.is_some() || opt.wanted == opt.running {
+            continue;
+        }
+        let xess_switch = opt.def.target == Target::FrameGenerator
+            && (opt.wanted.is_some_and(|i| opt.def.choices[i].value == 3.0)
+                || opt.running.is_some_and(|i| opt.def.choices[i].value == 3.0));
+        if matches!(opt.when(s.live), When::Start(_)) || xess_switch {
+            out.push((
+                opt.def.label.to_owned(),
+                opt.text(opt.running),
+                opt.text(opt.wanted),
+            ));
+        }
+    }
+    out
+}
+
+/// Closes the menu, or opens the Restart Required confirmation table if new
+/// restart-required settings were changed since the last dismissal.
+fn request_close(s: &mut State) {
+    let pending = pending_restart(s);
+    if !pending.is_empty() && pending.len() != s.menu.dismissed_restart {
+        s.menu.edit = None;
+        s.menu.confirm_restart = Some(0);
+        show(s);
+    } else {
+        close(s);
+    }
+}
+
+fn is_display_option(def: &larp_game::settings::Setting) -> bool {
+    matches!(
+        def.target,
+        Target::DisplayMode | Target::Hdr | Target::HudCorner | Target::OutputSize { .. } | Target::FirstPerson
+    ) || matches!(def.key, "frame_rate" | "sync_interval" | "gamma" | "scaling_mode")
+}
+
+fn is_upscaling_option(def: &larp_game::settings::Setting) -> bool {
+    matches!(
+        def.target,
+        Target::Upscaler
+            | Target::UpscalerScale
+            | Target::DlssPreset
+            | Target::Sharpening
+            | Target::Sharpener
+            | Target::RayReconstruction
+            | Target::FrameGeneration
+            | Target::FrameGenerator
+            | Target::AntiLag
+            | Target::Reflex
+            | Target::FrameWarp
+    ) || def.key == "taa"
 }
 
 /// The options of settings page `page`, by index into the state's: not one given
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
+        .filter(|&i| {
+            let def = s.opts[i].def;
+            if def.at_launch() || def.ini_only() {
+                return false;
+            }
+            match page {
+                DISPLAY_PAGE => def.page == Page::Picture && is_display_option(def),
+                UPSCALING_PAGE => def.page == Page::Picture && is_upscaling_option(def),
+                VISUALS_PAGE => {
+                    def.page == Page::Picture && !is_display_option(def) && !is_upscaling_option(def)
+                }
+                UNTESTED_PAGE => def.page == Page::Untested,
+                _ => false,
+            }
+        })
         .collect()
 }
 
@@ -257,7 +344,12 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     }
     if pressed & TOGGLE != 0 {
         if s.menu.open {
-            close(s);
+            if s.menu.confirm_restart.is_some() {
+                s.menu.dismissed_restart = pending_restart(s).len();
+                close(s);
+            } else {
+                request_close(s);
+            }
         } else {
             s.menu.open = true;
             s.menu.swallow = false;
@@ -303,6 +395,7 @@ fn close(s: &mut State) {
     s.menu.rebind_swallow = false;
     s.menu.repeat = None;
     s.menu.note = None;
+    s.menu.confirm_restart = None;
     s.menu.swallow = true;
     overlay::hide();
 }
@@ -506,7 +599,7 @@ fn act_on_controls(s: &mut State, act: u32) {
             _ => s.menu.edit = Some(control_current_idx(row)),
         }
     } else if act & BACK != 0 {
-        close(s);
+        request_close(s);
         return;
     }
 
@@ -520,13 +613,67 @@ fn act_on_controls(s: &mut State, act: u32) {
     }
 }
 
+fn act_on_apply(s: &mut State, act: u32) {
+    let at = s.menu.cursor[APPLY_PAGE].min(1);
+    if act & (UP | DOWN) != 0 {
+        s.menu.cursor[APPLY_PAGE] = 1 - at;
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+    } else if act & CONFIRM != 0 {
+        if at == 0 {
+            println!("settings       menu: restarting game to apply saved settings (exit {EXIT_RESTART})");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            std::process::exit(EXIT_RESTART);
+        } else {
+            s.menu.dismissed_restart = pending_restart(s).len();
+            close(s);
+        }
+    } else if act & BACK != 0 {
+        request_close(s);
+    }
+}
+
 fn act_on(s: &mut State, act: u32) {
+    if let Some(choice) = s.menu.confirm_restart {
+        if act & (UP | DOWN | LEFT | RIGHT) != 0 {
+            s.menu.confirm_restart = Some(1 - choice);
+        } else if act & CONFIRM != 0 {
+            if choice == 0 {
+                println!("settings       menu: restarting game to apply saved settings (exit {EXIT_RESTART})");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                std::process::exit(EXIT_RESTART);
+            } else {
+                s.menu.dismissed_restart = pending_restart(s).len();
+                close(s);
+            }
+        } else if act & BACK != 0 {
+            s.menu.dismissed_restart = pending_restart(s).len();
+            close(s);
+        }
+        return;
+    }
     let page = s.menu.page;
     if page == CONTROLS_PAGE {
         act_on_controls(s, act);
         return;
     }
+    if page == APPLY_PAGE {
+        act_on_apply(s, act);
+        return;
+    }
     let list = on_page(s, page);
+    if list.is_empty() {
+        if act & (LEFT | PREV_PAGE) != 0 {
+            s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+        } else if act & (RIGHT | NEXT_PAGE) != 0 {
+            s.menu.page = (page + 1) % PAGE_COUNT;
+        } else if act & BACK != 0 {
+            request_close(s);
+        }
+        return;
+    }
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
@@ -575,7 +722,7 @@ fn act_on(s: &mut State, act: u32) {
             }
         }
     } else if act & BACK != 0 {
-        close(s);
+        request_close(s);
         return;
     }
     let page = s.menu.page;
@@ -624,6 +771,8 @@ fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // Any new edit re-arms the restart prompt if pending restart count changed.
+    s.menu.dismissed_restart = 0;
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -662,21 +811,43 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
-fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, "Settings", Tone::Heading)];
-    let mut column = 42;
-    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
+fn title_bar(page: usize, pending_count: usize) -> Row {
+    let mut title = vec![span(1, "FEFP", Tone::Heading)];
+    let apply_label = if pending_count > 0 {
+        format!("Apply({pending_count})")
+    } else {
+        "Apply".to_owned()
+    };
+    let tabs = [
+        "Display",
+        "Upscaling",
+        "Visuals",
+        "Controls",
+        "Untested",
+        apply_label.as_str(),
+    ];
+    let total_w: u16 = tabs.iter().map(|t| t.len() as u16).sum::<u16>() + (tabs.len() as u16 - 1) * 3;
+    let mut column = COLUMNS.saturating_sub(total_w + 1);
+    for (i, name) in tabs.iter().enumerate() {
+        let tone = if i == page {
+            Tone::Value
+        } else if i == APPLY_PAGE && pending_count > 0 {
+            Tone::Later
         } else {
-            format!(" {name} ")
+            Tone::Dim
         };
-        let width = text.len() as u16 + 1;
-        title.push(span(column, text, tone));
-        column += width;
+        title.push(span(column, *name, tone));
+        column += name.len() as u16 + 3;
     }
     row(Band::Title, title)
+}
+
+fn counter_span(at: usize, total: usize, top: usize) -> Span {
+    let up = if top > 0 { "^" } else { " " };
+    let dn = if top + VISIBLE < total { "v" } else { " " };
+    let text = format!("{up}{dn} {}/{total}", at + 1);
+    let col = COLUMNS.saturating_sub(text.len() as u16 + 1);
+    span(col, text, Tone::Dim)
 }
 
 fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
@@ -758,12 +929,12 @@ fn show_controls(s: &State) {
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
     let mut rows = Vec::new();
-    rows.push(title_bar(CONTROLS_PAGE));
+    rows.push(title_bar(CONTROLS_PAGE, pending_restart(s).len()));
     rows.push(row(
         Band::Plain,
         vec![
             span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            counter_span(at, list.len(), top),
         ],
     ));
     rows.push(rule());
@@ -781,12 +952,16 @@ fn show_controls(s: &State) {
             "rebind" => Tone::Dim,
             _ => Tone::Now,
         };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
+        let mut spans = Vec::with_capacity(4);
+        if selected {
+            spans.push(span(1, ">", Tone::Value));
+        }
+        spans.push(span(LABEL_AT, label, label_tone));
         if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
-            spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
+            spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Heading));
             spans.push(span(WHEN_AT, when, when_tone));
         } else {
             spans.push(span(VALUE_AT, value, Tone::Value));
@@ -840,37 +1015,199 @@ fn show_controls(s: &State) {
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Press key or Mouse1-5  |  Esc Cancel  |  Delete Clear"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Left/Right Choose  |  A/Enter Set  |  B/Esc Cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Up/Down Move  |  Left/Right Tab  |  Enter Edit  |  Esc Close  |  F10 Hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
+fn show_confirm_restart(s: &State, choice: usize) {
+    let pending = pending_restart(s);
+    let badge = format!("{} pending", pending.len());
+    let badge_col = COLUMNS.saturating_sub(badge.len() as u16 + 2);
+    let mut rows = vec![
+        row(
+            Band::Title,
+            vec![
+                span(1, "FEFP  Restart Required", Tone::Heading),
+                span(badge_col, badge, Tone::Value),
+            ],
+        ),
+        row(
+            Band::Plain,
+            vec![span(1, "Saved to settings.ini. Restart to apply these changes:", Tone::Dim)],
+        ),
+        rule(),
+        row(
+            Band::Plain,
+            vec![
+                span(LABEL_AT, "Setting", Tone::Dim),
+                span(VALUE_AT, "Running", Tone::Dim),
+                span(54, "Saved", Tone::Dim),
+            ],
+        ),
+    ];
+    const MAX_LISTED: usize = 8;
+    for (label, running, wanted) in pending.iter().take(MAX_LISTED) {
+        rows.push(row(
+            Band::Plain,
+            vec![
+                span(LABEL_AT, label.clone(), Tone::Text),
+                span(VALUE_AT, running.clone(), Tone::Dim),
+                span(54, wanted.clone(), Tone::Now),
+            ],
+        ));
+    }
+    if pending.len() > MAX_LISTED {
+        rows.push(row(
+            Band::Plain,
+            vec![span(
+                LABEL_AT,
+                format!("... and {} more", pending.len() - MAX_LISTED),
+                Tone::Dim,
+            )],
+        ));
+    }
+    rows.push(rule());
+    let actions = [
+        ("Restart game now", "auto-relaunch via launcher", Tone::Now),
+        ("Continue playing", "apply on next start", Tone::Dim),
+    ];
+    for (i, (title, note, note_tone)) in actions.iter().enumerate() {
+        let sel = i == choice;
+        let mut spans = Vec::with_capacity(3);
+        if sel {
+            spans.push(span(1, ">", Tone::Value));
+        }
+        spans.push(span(LABEL_AT, *title, if sel { Tone::Heading } else { Tone::Text }));
+        spans.push(span(VALUE_AT, *note, *note_tone));
+        rows.push(row(if sel { Band::Selected } else { Band::Plain }, spans));
+    }
+    rows.push(rule());
+    rows.push(row(
+        Band::Plain,
+        vec![span(1, "Up/Down Choose  |  A/Enter Confirm  |  B/Esc Continue Playing", Tone::Dim)],
+    ));
+    overlay::show(Panel { columns: COLUMNS, rows });
+}
+
+fn show_apply_tab(s: &State) {
+    let pending = pending_restart(s);
+    let choice = s.menu.cursor[APPLY_PAGE].min(1);
+    let mut rows = vec![
+        title_bar(APPLY_PAGE, pending.len()),
+        row(
+            Band::Plain,
+            vec![span(
+                1,
+                if pending.is_empty() {
+                    "All saved settings are active. You can still restart cleanly anytime."
+                } else {
+                    "Saved to settings.ini. Restart game to apply these pending changes:"
+                },
+                Tone::Dim,
+            )],
+        ),
+        rule(),
+    ];
+    if pending.is_empty() {
+        rows.push(row(
+            Band::Plain,
+            vec![span(LABEL_AT, "No restart-required changes pending.", Tone::Now)],
+        ));
+        for _ in 0..7 {
+            rows.push(row(Band::Plain, Vec::new()));
+        }
+    } else {
+        rows.push(row(
+            Band::Plain,
+            vec![
+                span(LABEL_AT, "Setting", Tone::Dim),
+                span(VALUE_AT, "Running", Tone::Dim),
+                span(54, "Saved", Tone::Dim),
+            ],
+        ));
+        const MAX_LISTED: usize = 7;
+        for (label, running, wanted) in pending.iter().take(MAX_LISTED) {
+            rows.push(row(
+                Band::Plain,
+                vec![
+                    span(LABEL_AT, label.clone(), Tone::Text),
+                    span(VALUE_AT, running.clone(), Tone::Dim),
+                    span(54, wanted.clone(), Tone::Now),
+                ],
+            ));
+        }
+        let shown = pending.len().min(MAX_LISTED);
+        if pending.len() > MAX_LISTED {
+            rows.push(row(
+                Band::Plain,
+                vec![span(LABEL_AT, format!("... and {} more", pending.len() - MAX_LISTED), Tone::Dim)],
+            ));
+        } else {
+            for _ in shown..MAX_LISTED {
+                rows.push(row(Band::Plain, Vec::new()));
+            }
+        }
+    }
+    rows.push(rule());
+    let actions = [
+        ("Save & Restart Game", "auto-relaunches via launcher", Tone::Now),
+        ("Close Menu", "continue playing", Tone::Dim),
+    ];
+    for (i, (title, note, note_tone)) in actions.iter().enumerate() {
+        let sel = i == choice;
+        let mut spans = Vec::with_capacity(3);
+        if sel {
+            spans.push(span(1, ">", Tone::Value));
+        }
+        spans.push(span(LABEL_AT, *title, if sel { Tone::Heading } else { Tone::Text }));
+        spans.push(span(VALUE_AT, *note, *note_tone));
+        rows.push(row(if sel { Band::Selected } else { Band::Plain }, spans));
+    }
+    rows.push(rule());
+    rows.push(row(
+        Band::Plain,
+        vec![span(1, "Up/Down Choose  |  Left/Right Tab  |  Enter Confirm  |  Esc Close", Tone::Dim)],
+    ));
+    overlay::show(Panel { columns: COLUMNS, rows });
+}
+
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &State) {
+    if let Some(choice) = s.menu.confirm_restart {
+        show_confirm_restart(s, choice);
+        return;
+    }
     let page = s.menu.page;
     if page == CONTROLS_PAGE {
         show_controls(s);
+        return;
+    }
+    if page == APPLY_PAGE {
+        show_apply_tab(s);
         return;
     }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
-    rows.push(title_bar(page));
-    let about_page = match PAGES[page] {
-        Page::Picture => "Read in the title's code.",
-        Page::Untested => "Read by the title; their effect on this host is not known.",
+    rows.push(title_bar(page, pending_restart(s).len()));
+    let about_page = match page {
+        DISPLAY_PAGE => "Display, output resolution, HDR, frame cap, and F9 HUD placement.",
+        UPSCALING_PAGE => "Upscalers (D4R/DLSS/FSR/XeSS), Frame Gen, and Anti-Lag 2 / Reflex.",
+        VISUALS_PAGE => "Textures, draw distance, ray tracing, shadows, and post-processing.",
+        _ => "Engine fields read by the title; host effect may vary.",
     };
     rows.push(row(
         Band::Plain,
         vec![
             span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            counter_span(at, list.len(), top),
         ],
     ));
     rows.push(rule());
@@ -882,7 +1219,11 @@ fn show(s: &State) {
         let opt = &s.opts[o];
         let selected = top + slot == at;
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
+        let mut spans = Vec::with_capacity(4);
+        if selected {
+            spans.push(span(1, ">", Tone::Value));
+        }
+        spans.push(span(LABEL_AT, opt.def.label, label_tone));
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
@@ -892,13 +1233,19 @@ fn show(s: &State) {
                 spans.push(span(
                     VALUE_AT,
                     format!("< {} >", opt.text(pick(e))),
-                    Tone::Value,
+                    Tone::Heading,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
+                let text = opt.text(opt.wanted);
+                let val_tone = match text.as_str() {
+                    "on" | "boost" => Tone::Now,
+                    "off" => Tone::Dim,
+                    _ => Tone::Value,
+                };
+                spans.push(span(VALUE_AT, text, val_tone));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
@@ -952,7 +1299,16 @@ fn show(s: &State) {
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
     }
-    let line = s.menu.note.clone().unwrap_or(state_line);
+    let pending_n = pending_restart(s).len();
+    let line = s.menu.note.clone().unwrap_or_else(|| {
+        if !state_line.is_empty() {
+            state_line
+        } else if pending_n > 0 {
+            format!("{pending_n} change(s) pending restart - close menu to restart & apply.")
+        } else {
+            String::new()
+        }
+    });
     rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
     if s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
         let last = rows.len() - 1;
@@ -967,9 +1323,9 @@ fn show(s: &State) {
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Left/Right Choose  |  A/Enter Set  |  B/Esc Cancel"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        "Up/Down Move  |  Left/Right Page  |  Enter Edit  |  Esc Close  |  F10 Hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {

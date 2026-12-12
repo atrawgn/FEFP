@@ -38,7 +38,7 @@ PROTON_DIR="$(vodka_find_proton || true)"
 AMD_FILTER="$(vodka_detect_amd_device_filter || true)"
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  printf 'VODKA Linux/AMD setup check\n'
+  printf 'FEFP Linux/AMD setup check\n'
   printf '  root:          %s\n' "$REPO_ROOT"
   printf '  data dir:      %s\n' "$LARP_LINUX_DATA"
   printf '  cache dir:     %s\n' "$LARP_LINUX_CACHE"
@@ -49,7 +49,7 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   printf '  umu-run:       %s\n' "$(command -v umu-run || echo MISSING)"
   printf '  prefix init:   %s\n' "$([[ -f "$WINEPREFIX/pfx/system.reg" ]] && echo yes || echo no)"
   printf '  d3dcompiler:   %s\n' "$(vodka_has_old_d3dcompiler && echo outdated-2013 || (vodka_has_native_d3dcompiler && echo native-ok || echo missing))"
-  printf '  vodka win11:   %s\n' "$(vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" vodka.exe && echo yes || echo no)"
+  printf '  fefp win11:    %s\n' "$(vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" fefp.exe && echo yes || echo no)"
   if [[ "$GPU_VENDOR" == "amd" ]]; then
     printf '  d4r (DLSS):    %s\n' "$(vodka_d4r_ready "$LARP_LINUX_D4R_DIR" 2>/dev/null && echo "ready ($LARP_LINUX_D4R_DIR)" || echo 'not installed (run linux/setup.sh --d4r)')"
   fi
@@ -89,9 +89,9 @@ if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then
   fi
 fi
 
-if ! vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" vodka.exe; then
-  printf 'Setting Windows 11 AppDefaults for vodka.exe in %s...\n' "$WINEPREFIX"
-  umu-run reg add 'HKCU\Software\Wine\AppDefaults\vodka.exe' /v Version /t REG_SZ /d win11 /f >/dev/null
+if ! vodka_has_win11_appdefault "$WINEPREFIX/pfx/user.reg" fefp.exe; then
+  printf 'Setting Windows 11 AppDefaults for fefp.exe in %s...\n' "$WINEPREFIX"
+  umu-run reg add 'HKCU\Software\Wine\AppDefaults\fefp.exe' /v Version /t REG_SZ /d win11 /f >/dev/null
 fi
 
 if [[ "$GPU_VENDOR" == "amd" && "$SKIP_FSR" -eq 0 ]]; then
@@ -139,11 +139,7 @@ if [[ "$SETUP_D4R" -eq 1 ]]; then
     d4r_ini="$LARP_LINUX_D4R_DIR/d4r/d4r.ini"
     if [[ -f "$d4r_ini" ]]; then
       vodka_ini_set "$d4r_ini" DLSS Model game
-      if vodka_has_rdna4; then
-        vodka_ini_set "$d4r_ini" Engine Enabled false
-      else
-        vodka_ini_set "$d4r_ini" Engine Enabled auto
-      fi
+      vodka_ini_set "$d4r_ini" Engine Enabled auto
       vodka_ini_set "$d4r_ini" Kernels NativeKernels on
       vodka_ini_set "$d4r_ini" Kernels NativeFp8 on
       vodka_ini_set "$d4r_ini" Kernels Fp8Wmma true
@@ -156,4 +152,4 @@ if [[ "$SETUP_D4R" -eq 1 ]]; then
   fi
 fi
 
-printf 'VODKA Linux/AMD setup complete.\n'
+printf 'FEFP Linux/AMD setup complete.\n'

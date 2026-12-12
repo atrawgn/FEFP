@@ -1642,3 +1642,437 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, transparent);
 }
+
+/* ============================================================================
+ * FEFP Command Deck — Top-Nav Architecture & Sumud Visual Identity
+ * ============================================================================ */
+
+.fefp-ribbon {
+  height: 3px;
+  flex: none;
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    #e11d2a 0%,
+    #e11d2a 33.33%,
+    #f7f8f6 33.33%,
+    #f7f8f6 66.66%,
+    #16a34a 66.66%,
+    #16a34a 100%
+  );
+}
+
+.fefp-header {
+  direction: ltr;
+  height: 54px;
+  flex: none;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding-inline-start: 16px;
+  background: var(--frame);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.fefp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fefp-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
+.fefp-brand-mark svg {
+  width: 28px;
+  height: 28px;
+}
+
+.fefp-brand-word {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-stretch: 112%;
+  font-size: 19px;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: var(--fg);
+}
+
+.fefp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.fefp-nav .nav-item {
+  height: 34px;
+  padding: 0 13px;
+  gap: 7px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fg-muted);
+  background: transparent;
+  position: relative;
+  white-space: nowrap;
+}
+
+.fefp-nav .nav-item > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.fefp-nav .nav-item:hover:not(:disabled) {
+  background: var(--raise);
+  color: var(--fg);
+}
+
+.fefp-nav .nav-item[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.fefp-nav .nav-item[aria-selected="true"] > svg {
+  color: var(--accent);
+}
+
+.fefp-nav .nav-pill {
+  padding: 1px 6px;
+  font-size: 10px;
+  border-radius: 999px;
+}
+
+.fefp-header-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.fefp-ver-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.fefp-ver-btn:hover:not(:disabled) {
+  background: var(--raise-hi);
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.fefp-ver-btn.has-update {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.fefp-ver-btn.has-update .dot.live {
+  background: var(--accent-fg);
+}
+
+.fefp-ver-btn .rail-update-ver {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: inherit;
+}
+
+.fefp-ver-btn .rail-update-label {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.fefp-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--fg-muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.fefp-icon-btn:hover:not(:disabled) {
+  background: var(--raise);
+  color: var(--fg);
+}
+
+.fefp-header .win-controls {
+  margin-inline-start: 4px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.fefp-header .win-btn {
+  width: 42px;
+}
+
+/* Full-width workspace (no left sidebar rail) */
+.shell.fefp-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--page);
+}
+
+.shell.fefp-shell .workspace {
+  flex: 1;
+  min-height: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell.fefp-shell .canvas-inner {
+  max-width: 1060px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 22px 32px 24px;
+}
+
+/* Hide redundant page-head on Play when Hero Deck is active */
+.page-head.is-hero-hidden {
+  display: none;
+}
+
+/* Sumud Hero Command Deck */
+.fefp-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+  padding: 20px 22px 20px 26px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, transparent) 0%, transparent 45%),
+    linear-gradient(315deg, color-mix(in srgb, var(--ok) 9%, transparent) 0%, transparent 45%),
+    repeating-linear-gradient(
+      45deg,
+      color-mix(in srgb, var(--fg) 3%, transparent) 0px,
+      color-mix(in srgb, var(--fg) 3%, transparent) 1px,
+      transparent 1px,
+      transparent 14px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--fg) 3%, transparent) 0px,
+      color-mix(in srgb, var(--fg) 3%, transparent) 1px,
+      transparent 1px,
+      transparent 14px
+    ),
+    var(--bg-elevated);
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.fefp-hero::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 4px;
+  background: linear-gradient(
+    180deg,
+    #e11d2a 0%,
+    #e11d2a 36%,
+    #f7f8f6 36%,
+    #f7f8f6 64%,
+    #16a34a 64%,
+    #16a34a 100%
+  );
+}
+
+.fefp-hero-main {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.fefp-hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+
+.fefp-hero-eyebrow .fefp-badge-live {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+  letter-spacing: 0.08em;
+}
+
+.fefp-hero-title {
+  font-family: var(--font-display);
+  font-size: 27px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--fg);
+}
+
+.fefp-hero-sub {
+  font-size: 13px;
+  color: var(--fg-muted);
+  margin-top: 4px;
+}
+
+.fefp-stack-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fefp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.fefp-pill.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+}
+
+.fefp-pill.is-accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+/* 1-Click Play Profiles */
+.fefp-profiles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: center;
+}
+
+.fefp-profiles-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+.fefp-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fefp-profile-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  color: var(--fg);
+  text-align: start;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.fefp-profile-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.fefp-profile-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.fefp-profile-btn strong {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.fefp-profile-btn small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  line-height: 1.25;
+}
+
+.fefp-profile-btn[aria-pressed="true"] strong {
+  color: var(--fg);
+}
+
+/* Global Settings Search */
+.fefp-settings-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.fefp-settings-search .search-wrap {
+  flex: 1;
+}
+
+.fefp-search-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .fefp-hero {
+    grid-template-columns: 1fr;
+  }
+  .fefp-ver-btn .rail-update-label {
+    display: none;
+  }
+  .fefp-nav .nav-label {
+    display: none;
+  }
+}

@@ -63,6 +63,12 @@ float4 texel(Corner c) : SV_Target {
         );
         col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
         col.a = alpha;
+    } else if ((flags & 4u) != 0u) {
+        // flags & 4: sRGB premultiplied overlay over linear scRGB (RGBA16F) back buffer
+        float alpha = saturate(col.a);
+        float3 straight = col.rgb / max(alpha, 1e-4);
+        col.rgb = pow(saturate(straight), 2.2) * alpha;
+        col.a = alpha;
     }
     return col;
 }
@@ -257,6 +263,24 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
+    record_rect(host, list, back, size, format, plane, viewed, blend, [0.0, 0.0, size[0] as f32, size[1] as f32])
+}
+
+/// Like [`record`], drawn into `rect` (`[x, y, width, height]` in pixels of
+/// `back`): used for alpha-blended overlay panels without touching the rest
+/// of the frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_rect(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    rect: [f32; 4],
+) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
@@ -281,15 +305,24 @@ pub(crate) fn record(
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
-        let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
+        let linear_target = format == DXGI_FORMAT_R16G16B16A16_FLOAT && viewed == DXGI_FORMAT_R8G8B8A8_UNORM;
+        let flags: u32 = if linear_target && blend {
+            4
+        } else if hdr && blend {
+            2
+        } else if hdr {
+            1
+        } else {
+            0
+        };
         let constants = [crate::hdr::paper_white().to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: size[0] as f32,
-            Height: size[1] as f32,
+            TopLeftX: rect[0],
+            TopLeftY: rect[1],
+            Width: rect[2],
+            Height: rect[3],
             MinDepth: 0.0,
             MaxDepth: 1.0,
         }]);

@@ -33,6 +33,8 @@ pub enum Target {
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// Hardware AMD Radeon Anti-Lag 2 (`larp_gpu::antilag2`): 0 off, 1 on.
+    AntiLag,
     /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
@@ -71,6 +73,9 @@ pub enum Target {
     DisplayMode,
     /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
     Hdr,
+    /// F9 performance HUD screen corner (`larp_gpu::overlay::set_corner`):
+    /// 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+    HudCorner,
     /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
     /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
     DrawScale,
@@ -94,6 +99,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
+            Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -102,6 +108,7 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
+            Target::HudCorner => Some("top-left"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
@@ -113,6 +120,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag
             | Target::FrameWarp
             | Target::Upscaler
             | Target::DlssPreset
@@ -126,6 +134,7 @@ impl Target {
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
+            | Target::HudCorner
             | Target::CrowdDensity
             | Target::TrafficDensity => false,
         }
@@ -408,6 +417,21 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_HDR"),
     },
     Setting {
+        key: "hud_corner",
+        page: Page::Picture,
+        label: "F9 HUD corner",
+        about: "Screen corner where the F9 performance telemetry card docks. Takes effect immediately.",
+        target: Target::HudCorner,
+        choices: &[
+            c("top-left", 0.0),
+            c("top-right", 1.0),
+            c("bottom-left", 2.0),
+            c("bottom-right", 3.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
@@ -539,6 +563,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("LARP_REFLEX"),
+    },
+    Setting {
+        key: "anti_lag",
+        page: Page::Picture,
+        label: "AMD Anti-Lag 2",
+        about: "Hardware AMD Radeon Anti-Lag 2 (VK_AMD_anti_lag on Mesa RADV or Adrenalin on Windows): paces the game tick right before input polling and tags FG frames. AMD cards.",
+        target: Target::AntiLag,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_ANTI_LAG"),
     },
     Setting {
         key: "frame_warp",

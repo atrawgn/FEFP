@@ -169,14 +169,24 @@ fn look() -> (Option<Figures>, u64) {
     (l.figures, l.heaps)
 }
 
+/// Under Wine/Proton (`vkd3d-proton` + RADV), DXGI reports ~99.5% of physical
+/// VRAM as `system` budget (unlike Windows WDDM, which reserves ~10-15% for the
+/// OS/driver). Reserve 10% headroom automatically when no explicit `--card-budget`
+/// is set so AMDGPU TTM never thrashes VRAM pages over PCIe.
+pub(crate) fn effective_budget(system: u64, asked: u64, on_wine: bool) -> u64 {
+    let base = if on_wine { system / 10 * 9 } else { system };
+    if asked == 0 { base } else { system.min(asked) }
+}
+
 fn refresh_look(l: &mut Look) {
     let frame = crate::frame::current();
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return;
     }
     let asked = ASKED.load(Relaxed);
+    let wine = crate::host::on_wine();
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: effective_budget(system, asked, wine),
         system,
         used,
     });
@@ -305,12 +315,18 @@ pub(crate) struct Sample {
     pub(crate) pool_milli: u64,
     /// The card's use is past the layer's target.
     pub(crate) card_over: bool,
+    /// The card's use exceeded the physical system budget (PCIe thrash zone):
+    /// allows pressure to climb one extra level to relieve VRAM immediately.
+    pub(crate) card_hard_over: bool,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
 /// The most the card past its target raises the pressure to (far and middle
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
+/// When VRAM physically exceeds the system budget, allow thinning near textures
+/// by 1 level temporarily until VRAM drops back below target.
+const CARD_HARD_OVER_MOST: u32 = 3;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 const BOUNCE_FRAMES: u32 = 300;
@@ -330,10 +346,10 @@ impl Pressure {
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
         // The card past its target raises only to CARD_OVER_MOST and holds
-        // there: much of its use is no streamed texture's (the runtime's,
-        // the title's targets and geometry), and thinning the near ones for
-        // it would leave them blurred for good. Refusals raise to the top.
-        let card_pressed = s.card_over && self.level < CARD_OVER_MOST;
+        // there; if VRAM actually exceeds the physical system budget
+        // (`card_hard_over`), allow one extra level to stop PCIe thrashing.
+        let card_cap = if s.card_hard_over { CARD_HARD_OVER_MOST } else { CARD_OVER_MOST };
+        let card_pressed = (s.card_over || s.card_hard_over) && self.level < card_cap;
         let pressed = s.refused > 0 || card_pressed;
         if pressed {
             self.calm = 0;
@@ -349,7 +365,7 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || (s.card_over && self.level <= CARD_OVER_MOST) {
+        if s.pool_milli >= 900 || ((s.card_over || s.card_hard_over) && self.level <= card_cap) {
             // Full but taking what it asks: hold.
             self.calm = 0;
             return None;
@@ -389,12 +405,14 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let card_over = figures().is_some_and(|f| f.used > f.target());
+    let figs = figures();
+    let card_over = figs.is_some_and(|f| f.used > f.target());
+    let card_hard_over = figs.is_some_and(|f| f.used > f.system);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over }) {
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_hard_over }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -710,8 +728,8 @@ mod tests {
     }
 
     // LarpCity PR #5691: the streaming pressure.
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, card_hard_over: false };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_hard_over: false };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -738,7 +756,7 @@ mod tests {
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false, card_hard_over: false }, 10_000).is_empty());
         assert_eq!(p.level, 0);
     }
 
@@ -749,12 +767,12 @@ mod tests {
         // Held at the most.
         assert!(run(&mut p, PRESSED, 1000).is_empty());
         // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false }, 10_000).is_empty());
+        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false, card_hard_over: false }, 10_000).is_empty());
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [3]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true }, RAISE_FRAMES), [1]);
+        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: false }, RAISE_FRAMES), [1]);
     }
 
     #[test]
@@ -770,17 +788,28 @@ mod tests {
 
     #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: false };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, card_hard_over: false };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
         assert!(levels.iter().all(|&l| l >= CARD_OVER_MOST));
+    }
+
+    #[test]
+    fn wine_reserves_vram_headroom_and_hard_over_reaches_level_3() {
+        let sixteen_gb = 16 * GIB;
+        assert_eq!(effective_budget(sixteen_gb, 0, false), sixteen_gb);
+        assert_eq!(effective_budget(sixteen_gb, 0, true), sixteen_gb / 10 * 9);
+        assert_eq!(effective_budget(sixteen_gb, 12 * GIB, true), 12 * GIB);
+        let mut p = Pressure::default();
+        const HARD: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: true };
+        assert_eq!(run(&mut p, HARD, 1000), vec![1, 2, 3]);
     }
 
     #[test]

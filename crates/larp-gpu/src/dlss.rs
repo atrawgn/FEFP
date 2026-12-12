@@ -222,6 +222,29 @@ pub fn ask_preset(which: Option<u32>) {
     ASKED_PRESET.store(val, Relaxed);
 }
 
+/// Compact active upscaler + preset label for the F9 performance HUD.
+pub(crate) fn hud_tag() -> Option<String> {
+    let active = upscaler();
+    if active == 0 {
+        return None;
+    }
+    if matches!(active, DLSS | D4R) {
+        let asked = current_preset();
+        let resolved = if asked == PRESET_AUTO {
+            auto_preset(render_ratio().unwrap_or(0.5))
+        } else {
+            asked
+        };
+        let p = preset_name(resolved);
+        return Some(if p.len() == 1 {
+            format!("{}-{p}", name(active))
+        } else {
+            name(active).to_owned()
+        });
+    }
+    Some(name(active).to_owned())
+}
+
 /// For the F10 settings menu: active DLSS / D4R preset status.
 pub fn preset_status() -> String {
     let active = upscaler();
@@ -497,6 +520,7 @@ pub(crate) struct Params {
 /// is found at start ([`probe`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
+    set_u64: usize,
     set_u32: usize,
     set_i32: usize,
     set_f32: usize,
@@ -510,6 +534,7 @@ pub(crate) struct Layout {
 
 const LAYOUTS: [Layout; 2] = [
     Layout {
+        set_u64: 7,
         set_u32: 4,
         set_i32: 3,
         set_f32: 6,
@@ -521,6 +546,7 @@ const LAYOUTS: [Layout; 2] = [
         name: "overloads in reverse order",
     },
     Layout {
+        set_u64: 0,
         set_u32: 3,
         set_i32: 4,
         set_f32: 1,
@@ -545,6 +571,14 @@ impl Map {
         // SAFETY: a live map from the core; its table has 17 entries and
         // every index here is below that.
         unsafe { (*self.params).vtable.add(index).read() }
+    }
+
+    pub(crate) fn set_u64(&self, name: &std::ffi::CStr, value: u64) {
+        // SAFETY: the table's entry for this overload ([`Layout`]).
+        let f: unsafe extern "C" fn(*mut Params, *const u8, u64) =
+            unsafe { std::mem::transmute(self.slot(self.layout.set_u64)) };
+        // SAFETY: a live map and a terminated name.
+        unsafe { f(self.params, name.as_ptr().cast(), value) };
     }
 
     pub(crate) fn set_u32(&self, name: &std::ffi::CStr, value: u32) {

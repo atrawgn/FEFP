@@ -16,10 +16,7 @@ use zip::ZipArchive;
 
 use crate::{config::Config, process};
 
-#[cfg(target_os = "linux")]
-pub const REPO: &str = "atrawgn/new-larp";
-#[cfg(not(target_os = "linux"))]
-pub const REPO: &str = "skuza-oss/vodka";
+pub const REPO: &str = "atrawgn/FEFP";
 
 /// Where releases are published. GitHub is asked first; on Windows, the mirror
 /// on git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
@@ -54,14 +51,14 @@ impl Source {
     }
 }
 #[cfg(target_os = "linux")]
-pub const ASSET_NAME: &str = "vodka-linux-amd.zip";
+pub const ASSET_NAME: &str = "fefp-linux-amd.zip";
 #[cfg(not(target_os = "linux"))]
-pub const ASSET_NAME: &str = "vodka-win64.zip";
+pub const ASSET_NAME: &str = "fefp-win64.zip";
 
 #[cfg(target_os = "linux")]
-const LAUNCHER_BIN_NAME: &str = "vodka-launcher";
+const LAUNCHER_BIN_NAME: &str = "fefp-launcher";
 #[cfg(not(target_os = "linux"))]
-const LAUNCHER_BIN_NAME: &str = "vodka-launcher.exe";
+const LAUNCHER_BIN_NAME: &str = "fefp-launcher.exe";
 
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -540,7 +537,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     {
         match (first, second) {
             (
-                "vodka.exe" | "larp.exe" | "vodka-launcher" | "icon.png" | "LICENSE"
+                "fefp.exe" | "vodka.exe" | "larp.exe" | "fefp-launcher" | "icon.png" | "LICENSE"
                 | "README.md" | "README-LINUX-AMD.md" | "CHANGELOG.md",
                 None,
             ) => Some(clean),
@@ -552,7 +549,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     {
         match (first, second) {
             (
-                "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+                "fefp.exe" | "vodka.exe" | "larp.exe" | "fefp-launcher.exe" | "LICENSE" | "README.md"
                 | "CHANGELOG.md",
                 None,
             ) => Some(clean),
@@ -563,7 +560,8 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
 }
 
 fn needs_executable_mode(rel: &Path) -> bool {
-    rel == Path::new("vodka.exe")
+    rel == Path::new("fefp.exe")
+        || rel == Path::new("vodka.exe")
         || rel == Path::new("larp.exe")
         || rel == Path::new(LAUNCHER_BIN_NAME)
         || (rel.starts_with("linux")
@@ -688,13 +686,17 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka.exe") || rel == Path::new("larp.exe") || rel == Path::new(LAUNCHER_BIN_NAME) {
+        if rel == Path::new("fefp.exe")
+            || rel == Path::new("vodka.exe")
+            || rel == Path::new("larp.exe")
+            || rel == Path::new(LAUNCHER_BIN_NAME)
+        {
             ensure!(!bytes.is_empty(), "Empty executable in update: {}", rel.display());
         }
         if rel == Path::new(LAUNCHER_BIN_NAME) {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("fefp.exe") || rel == Path::new("vodka.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -707,12 +709,18 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     );
     ensure!(
         !installed_vodka_exe || launcher_bytes.is_some(),
-        "Downloaded VODKA release is missing {LAUNCHER_BIN_NAME}"
+        "Downloaded FEFP release is missing {LAUNCHER_BIN_NAME}"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace fefp.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    let core = if installed_vodka_exe { "vodka.exe" } else { "larp.exe" };
+    let core = if entries.iter().any(|(p, _)| p == Path::new("fefp.exe")) {
+        "fefp.exe"
+    } else if installed_vodka_exe {
+        "vodka.exe"
+    } else {
+        "larp.exe"
+    };
     entries.sort_by_key(|(rel, _)| rel != Path::new(core));
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
@@ -809,7 +817,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
         }
         // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
         let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
+        if legacy.is_file() && install_dir.join("fefp.exe").is_file() {
             let _ = fs::remove_file(&legacy);
         }
     }
@@ -937,7 +945,7 @@ mod tests {
             (Some("new"), None),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let exe = dir.path().join("vodka.exe");
+            let exe = dir.path().join("fefp.exe");
             let readme = dir.path().join("README.md");
             fs::write(&exe, b"installed").unwrap();
             fs::write(&readme, b"original").unwrap();
@@ -951,7 +959,7 @@ mod tests {
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             if let Some(bytes) = core {
-                writer.start_file("vodka.exe", options).unwrap();
+                writer.start_file("fefp.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             assert!(apply_archive(writer.finish().unwrap(), dir.path()).is_err());
@@ -991,8 +999,8 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
-            zw.write_all(b"NEW-VODKA-CORE").unwrap();
+            zw.start_file("fefp.exe", opts).unwrap();
+            zw.write_all(b"NEW-FEFP-CORE").unwrap();
             zw.start_file(LAUNCHER_BIN_NAME, opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
@@ -1021,7 +1029,7 @@ mod tests {
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert!(installed_vodka);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEW-VODKA-CORE");
+        assert_eq!(fs::read(dir.path().join("fefp.exe")).unwrap(), b"NEW-FEFP-CORE");
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
@@ -1029,7 +1037,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
-            let exe_mode = fs::metadata(dir.path().join("vodka.exe")).unwrap().permissions().mode() & 0o777;
+            let exe_mode = fs::metadata(dir.path().join("fefp.exe")).unwrap().permissions().mode() & 0o777;
             let sh_mode = fs::metadata(dir.path().join("linux/setup.sh")).unwrap().permissions().mode() & 0o777;
             let env_mode = fs::metadata(dir.path().join("linux/config.example.env")).unwrap().permissions().mode() & 0o777;
             assert_eq!(exe_mode, 0o755);
@@ -1057,17 +1065,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
         let opts = SimpleFileOptions::default();
-        writer.start_file("vodka.exe", opts).unwrap();
+        writer.start_file("fefp.exe", opts).unwrap();
         writer.write_all(b"WIN-CORE").unwrap();
-        writer.start_file("vodka-launcher.exe", opts).unwrap();
+        writer.start_file("fefp-launcher.exe", opts).unwrap();
         writer.write_all(b"WIN-LAUNCHER").unwrap();
         assert!(apply_archive(writer.finish().unwrap(), dir.path()).is_err());
 
-        let bin = dir.path().join("vodka-launcher");
+        let bin = dir.path().join("fefp-launcher");
         fs::write(&bin, b"OLD-BIN").unwrap();
         self_replace_executable(&bin, b"NEW-BIN").unwrap();
         assert_eq!(fs::read(&bin).unwrap(), b"NEW-BIN");
-        assert_eq!(fs::read(dir.path().join("vodka-launcher.old")).unwrap(), b"OLD-BIN");
+        assert_eq!(fs::read(dir.path().join("fefp-launcher.old")).unwrap(), b"OLD-BIN");
         let mode = fs::metadata(&bin).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);
     }

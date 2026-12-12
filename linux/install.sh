@@ -4,19 +4,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
-INSTALL_DIR="${HOME}/Applications/VodkaLinux"
+INSTALL_DIR="${HOME}/Applications/FEFP"
 SKIP_BUILD=0
 SKIP_SETUP=0
-APP_NAME="GTA VI - Vodka - Linux"
+APP_NAME="FEFP"
 
 usage() {
   cat <<'EOF'
 Usage: linux/install.sh [options]
 
-Build (if needed) and install VODKA Linux/AMD Edition + desktop App Finder entry.
+Build (if needed) and install FEFP (Linux/AMD Edition) + desktop App Finder entry.
 
 Options:
-  --dir <path>    Installation directory (default: ~/Applications/VodkaLinux)
+  --dir <path>    Installation directory (default: ~/Applications/FEFP)
   --skip-build    Skip building from source (use prebuilt binaries next to linux/)
   --skip-setup    Skip running linux/setup.sh (Proton prefix Win11 + d3dcompiler_47)
   -h, --help      Show this help message
@@ -35,12 +35,12 @@ done
 
 # Detect prebuilt release tarball vs source checkout.
 HAS_PREBUILT=0
-if [[ -f "$ROOT_DIR/vodka-launcher" && -f "$ROOT_DIR/vodka.exe" && -d "$ROOT_DIR/shader-replace" ]]; then
+if [[ -f "$ROOT_DIR/fefp-launcher" && -f "$ROOT_DIR/fefp.exe" && -d "$ROOT_DIR/shader-replace" ]]; then
   HAS_PREBUILT=1
 fi
 
 if [[ "$HAS_PREBUILT" -eq 0 && "$SKIP_BUILD" -eq 0 ]]; then
-  printf '==> Building vodka.exe and replacement shaders...\n'
+  printf '==> Building fefp.exe and replacement shaders...\n'
   "$SCRIPT_DIR/build.sh"
 
   printf '==> Building native Linux launcher UI...\n'
@@ -60,18 +60,18 @@ if [[ "$HAS_PREBUILT" -eq 0 && "$SKIP_BUILD" -eq 0 ]]; then
 fi
 
 if [[ "$HAS_PREBUILT" -eq 1 ]]; then
-  LAUNCHER_BIN="$ROOT_DIR/vodka-launcher"
-  VODKA_EXE="$ROOT_DIR/vodka.exe"
+  LAUNCHER_BIN="$ROOT_DIR/fefp-launcher"
+  FEFP_EXE="$ROOT_DIR/fefp.exe"
   SHADER_DIR="$ROOT_DIR/shader-replace"
   ICON_SRC="$ROOT_DIR/icon.png"
 else
-  LAUNCHER_BIN="$ROOT_DIR/launcher/src-tauri/target/release/larp-launcher"
-  VODKA_EXE="$ROOT_DIR/target/x86_64-pc-windows-msvc/release/vodka.exe"
+  LAUNCHER_BIN="$ROOT_DIR/launcher/src-tauri/target/release/fefp-launcher"
+  FEFP_EXE="$ROOT_DIR/target/x86_64-pc-windows-msvc/release/fefp.exe"
   SHADER_DIR="$ROOT_DIR/target/shader-replace"
   ICON_SRC="$ROOT_DIR/launcher/src-tauri/icons/icon.png"
 fi
 
-for req in "$LAUNCHER_BIN" "$VODKA_EXE"; do
+for req in "$LAUNCHER_BIN" "$FEFP_EXE"; do
   if [[ ! -f "$req" ]]; then
     printf 'error: missing required file: %s\n' "$req" >&2
     exit 1
@@ -84,8 +84,8 @@ fi
 
 printf '==> Installing bundle into %s...\n' "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR/shader-replace" "$INSTALL_DIR/linux"
-install -m 755 "$LAUNCHER_BIN" "$INSTALL_DIR/vodka-launcher"
-install -m 755 "$VODKA_EXE" "$INSTALL_DIR/vodka.exe"
+install -m 755 "$LAUNCHER_BIN" "$INSTALL_DIR/fefp-launcher"
+install -m 755 "$FEFP_EXE" "$INSTALL_DIR/fefp.exe"
 rm -rf "$INSTALL_DIR/shader-replace"
 cp -a "$SHADER_DIR" "$INSTALL_DIR/shader-replace"
 cp -a "$SCRIPT_DIR/." "$INSTALL_DIR/linux/"
@@ -95,23 +95,23 @@ chmod 755 "$INSTALL_DIR/linux/"*.sh
 [[ -f "$ROOT_DIR/README-LINUX-AMD.md" ]] && install -m 644 "$ROOT_DIR/README-LINUX-AMD.md" "$INSTALL_DIR/README-LINUX-AMD.md"
 
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-DESKTOP_FILE="$DESKTOP_DIR/gta-vi-vodka-linux.desktop"
+DESKTOP_FILE="$DESKTOP_DIR/fefp.desktop"
 mkdir -p "$DESKTOP_DIR"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
 Name=${APP_NAME}
-GenericName=GTA VI Launcher (VODKA Linux/AMD)
-Comment=Native Linux VODKA launcher for GTA VI on AMD Radeon / Mesa RADV (FSR 4 + Proton)
-Exec=${INSTALL_DIR}/vodka-launcher
+GenericName=FEFP Launcher
+Comment=Native FEFP launcher & high-performance runtime (Anti-Lag 2, FSR 4, D4R, live HUD)
+Exec=${INSTALL_DIR}/fefp-launcher
 Path=${INSTALL_DIR}
 Icon=${INSTALL_DIR}/icon.png
 Categories=Game;
-Keywords=GTA;GTA VI;Grand Theft Auto;VODKA;Larp;Proton;FSR4;AMD;
+Keywords=FEFP;GTA;GTA VI;Grand Theft Auto;Proton;FSR4;AMD;Anti-Lag 2;
 Terminal=false
 StartupNotify=true
-StartupWMClass=vodka-launcher
+StartupWMClass=fefp-launcher
 EOF
 chmod 644 "$DESKTOP_FILE"
 

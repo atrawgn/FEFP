@@ -345,7 +345,7 @@ mod sampler {
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
-    const COLUMNS: u16 = 30;
+    const COLUMNS: u16 = 34;
     const GRAPH: usize = COLUMNS as usize * 4;
     /// How often the panel is made anew.
     const REFRESH: Duration = Duration::from_millis(250);
@@ -596,6 +596,196 @@ mod sampler {
         }
     }
 
+    /// Live hardware GPU & CPU telemetry sampled from Linux/Proton sysfs
+    /// (`Z:\sys\class\drm\card*\device` + `hwmon`) on the off-present perf worker.
+    #[derive(Clone, Copy, Default)]
+    struct HwTelemetry {
+        gpu_busy_pct: Option<u32>,
+        gpu_edge_c: Option<i32>,
+        gpu_junc_c: Option<i32>,
+        gpu_watts: Option<f32>,
+        gpu_mhz: Option<u32>,
+        cpu_temp_c: Option<i32>,
+    }
+
+    struct SysfsPaths {
+        gpu_busy: Option<std::path::PathBuf>,
+        gpu_temp1: Option<std::path::PathBuf>,
+        gpu_temp2: Option<std::path::PathBuf>,
+        gpu_power: Option<std::path::PathBuf>,
+        gpu_freq: Option<std::path::PathBuf>,
+        cpu_temp: Option<std::path::PathBuf>,
+    }
+
+    fn read_sysfs_i64(path: &std::path::Path) -> Option<i64> {
+        std::fs::read_to_string(path).ok()?.trim().parse::<i64>().ok()
+    }
+
+    fn discover_sysfs() -> SysfsPaths {
+        use std::path::PathBuf;
+        let mut out = SysfsPaths {
+            gpu_busy: None,
+            gpu_temp1: None,
+            gpu_temp2: None,
+            gpu_power: None,
+            gpu_freq: None,
+            cpu_temp: None,
+        };
+        let mut card_candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(env_dir) = std::env::var("FEFP_GPU_SYSFS")
+            && !env_dir.trim().is_empty()
+        {
+            card_candidates.push(PathBuf::from(env_dir.trim()));
+        }
+        for i in 0..8 {
+            card_candidates.push(PathBuf::from(format!(r"Z:\sys\class\drm\card{i}\device")));
+        }
+        for dev in card_candidates {
+            let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+            if !vendor.trim().eq_ignore_ascii_case("0x1002") {
+                continue;
+            }
+            let busy = dev.join("gpu_busy_percent");
+            if busy.is_file() {
+                out.gpu_busy = Some(busy);
+            }
+            let hwmon_root = dev.join("hwmon");
+            if let Ok(entries) = std::fs::read_dir(&hwmon_root) {
+                for entry in entries.flatten() {
+                    let h = entry.path();
+                    let name = std::fs::read_to_string(h.join("name")).unwrap_or_default();
+                    if name.trim() != "amdgpu" {
+                        continue;
+                    }
+                    let pick = |f: &str| {
+                        let p = h.join(f);
+                        p.is_file().then_some(p)
+                    };
+                    out.gpu_temp1 = pick("temp1_input");
+                    out.gpu_temp2 = pick("temp2_input");
+                    out.gpu_power = pick("power1_average").or_else(|| pick("power1_input"));
+                    out.gpu_freq = pick("freq1_input");
+                    break;
+                }
+            }
+            if out.gpu_power.is_some() || out.gpu_temp1.is_some() || out.gpu_busy.is_some() {
+                break;
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(r"Z:\sys\class\hwmon") {
+            for entry in entries.flatten() {
+                let h = entry.path();
+                let name = std::fs::read_to_string(h.join("name")).unwrap_or_default();
+                let n = name.trim();
+                if matches!(n, "k10temp" | "zenpower" | "zenpower3" | "coretemp") {
+                    let t1 = h.join("temp1_input");
+                    if t1.is_file() {
+                        out.cpu_temp = Some(t1);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn parse_hw_telemetry(
+        busy: Option<i64>,
+        temp1_mc: Option<i64>,
+        temp2_mc: Option<i64>,
+        power_uw: Option<i64>,
+        freq_hz: Option<i64>,
+        cpu_mc: Option<i64>,
+    ) -> HwTelemetry {
+        HwTelemetry {
+            gpu_busy_pct: busy.and_then(|v| (0..=100).contains(&v).then_some(v as u32)),
+            gpu_edge_c: temp1_mc.and_then(|v| (0..=130_000).contains(&v).then_some((v / 1000) as i32)),
+            gpu_junc_c: temp2_mc.and_then(|v| (0..=130_000).contains(&v).then_some((v / 1000) as i32)),
+            gpu_watts: power_uw.and_then(|v| (0..=900_000_000).contains(&v).then_some(v as f32 / 1_000_000.0)),
+            gpu_mhz: freq_hz.and_then(|v| (50_000_000..=5_000_000_000).contains(&v).then_some((v / 1_000_000) as u32)),
+            cpu_temp_c: cpu_mc.and_then(|v| (0..=130_000).contains(&v).then_some((v / 1000) as i32)),
+        }
+    }
+
+    fn read_hw_telemetry() -> HwTelemetry {
+        static PATHS: OnceLock<SysfsPaths> = OnceLock::new();
+        let p = PATHS.get_or_init(discover_sysfs);
+        parse_hw_telemetry(
+            p.gpu_busy.as_deref().and_then(read_sysfs_i64),
+            p.gpu_temp1.as_deref().and_then(read_sysfs_i64),
+            p.gpu_temp2.as_deref().and_then(read_sysfs_i64),
+            p.gpu_power.as_deref().and_then(read_sysfs_i64),
+            p.gpu_freq.as_deref().and_then(read_sysfs_i64),
+            p.cpu_temp.as_deref().and_then(read_sysfs_i64),
+        )
+    }
+
+    /// Formats compact GPU summary for Simple F9 mode: e.g. `97%  58C  195W`.
+    fn compact_gpu_line(hw: HwTelemetry, busy_est: f32) -> Option<Row> {
+        let mut parts: Vec<String> = Vec::with_capacity(3);
+        let pct = hw.gpu_busy_pct.map(|v| v as f32).or_else(|| (!busy_est.is_nan()).then_some(busy_est));
+        if let Some(p) = pct {
+            parts.push(format!("{p:.0}%"));
+        }
+        if let Some(c) = hw.gpu_edge_c {
+            parts.push(format!("{c}C"));
+        }
+        if let Some(w) = hw.gpu_watts {
+            parts.push(format!("{w:.0}W"));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let tone = if hw.gpu_edge_c.is_some_and(|c| c >= 85) || hw.gpu_junc_c.is_some_and(|c| c >= 100) {
+            Tone::Fixed
+        } else {
+            Tone::Now
+        };
+        Some(line("GPU", parts.join("  "), tone))
+    }
+
+    /// A horizontal divider row between HUD sections.
+    fn rule() -> Row {
+        Row { band: Band::Rule, spans: Vec::new() }
+    }
+
+    /// Compact active upscaler + frame generation summary for the HUD.
+    fn mode_badge() -> Option<String> {
+        let up = crate::dlss::hud_tag();
+        let fg = if let Some((_, shown_each)) = crate::xefg::status() {
+            Some(format!("XeSS {shown_each}x"))
+        } else {
+            let each = crate::dlssfg::generated_each();
+            (each > 0).then(|| {
+                let kind = crate::dlssfg::running().map_or("FG", |g| g.name());
+                format!("{kind} {}x", each + 1)
+            })
+        };
+        match (up, fg) {
+            (Some(u), Some(f)) => Some(format!("{u} + {f}")),
+            (Some(u), None) => Some(u),
+            (None, Some(f)) => Some(f),
+            (None, None) => None,
+        }
+    }
+
+    /// Measured input-to-GPU latency row, colour-coded by responsiveness.
+    fn latency_row() -> Option<Row> {
+        let ms = crate::reflex::latency_ms()?;
+        let tone = if ms < 35.0 {
+            Tone::Now
+        } else if ms < 55.0 {
+            Tone::Value
+        } else {
+            Tone::Fixed
+        };
+        let text = match crate::reflex::mode_tag() {
+            Some(tag) => format!("{ms:.1} ms {tag}"),
+            None => format!("{ms:.1} ms"),
+        };
+        Some(line("Latency", text, tone))
+    }
+
     /// A frame time as the rate it makes and itself, in the columns every
     /// such row shares: "<rate> fps  <time> ms", the time with a decimal
     /// under 100 ms.
@@ -741,11 +931,22 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
+            let hw = read_hw_telemetry();
+            let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             let mut rows = vec![Row { band: Band::Head, spans: head }];
+            if let Some(mode) = mode_badge() {
+                rows.push(line("Mode", mode, Tone::Text));
+            }
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
             }
+            if let Some(lat) = latency_row() {
+                rows.push(lat);
+            }
             if Size::of(self.toggles) == Size::Simple {
+                if let Some(gpu_row) = compact_gpu_line(hw, busy) {
+                    rows.push(gpu_row);
+                }
                 if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
                     rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 } else {
@@ -764,7 +965,7 @@ mod sampler {
                 .times
                 .iter()
                 .map(|&ms| {
-                    let tone = if ms > 1.5 * median { Tone::Fixed } else { Tone::Value };
+                    let tone = if ms > 1.5 * median { Tone::Value } else { Tone::Now };
                     ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
                 })
                 .collect();
@@ -784,16 +985,45 @@ mod sampler {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
-            // The card's last second, from the frame line.
-            let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            if !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
+            rows.push(rule());
+            // GPU telemetry: real hardware busy %, temp, clock, power draw + hotspot.
+            let gpu_pct = hw.gpu_busy_pct.map(|v| v as f32).or_else(|| (!busy.is_nan()).then_some(busy));
+            if let Some(pct) = gpu_pct {
+                let gpu_main = match (hw.gpu_edge_c, hw.gpu_mhz) {
+                    (Some(c), Some(mhz)) => format!("{pct:.0}%  {c}C  {mhz} MHz"),
+                    (Some(c), None) => format!("{pct:.0}%  {c}C"),
+                    (None, Some(mhz)) => format!("{pct:.0}%  {mhz} MHz"),
+                    (None, None) => format!("{pct:.0}%  {copied:.0} MB/f"),
+                };
+                let tone = if hw.gpu_edge_c.is_some_and(|c| c >= 85) { Tone::Fixed } else { Tone::Now };
+                rows.push(line("GPU", gpu_main, tone));
+            }
+            if hw.gpu_watts.is_some() || hw.gpu_junc_c.is_some() {
+                let draw_text = match (hw.gpu_watts, hw.gpu_junc_c) {
+                    (Some(w), Some(jc)) => format!("{w:.0} W  hot {jc}C"),
+                    (Some(w), None) => format!("{w:.0} W"),
+                    (None, Some(jc)) => format!("hot {jc}C"),
+                    (None, None) => String::new(),
+                };
+                let tone = if hw.gpu_junc_c.is_some_and(|c| c >= 100) { Tone::Fixed } else { Tone::Value };
+                rows.push(line("GPU draw", draw_text, tone));
+            }
+            if !copied.is_nan() && copied >= 1.0 && (hw.gpu_edge_c.is_some() || hw.gpu_mhz.is_some()) {
+                rows.push(line("GPU copy", format!("{copied:.0} MB/frame"), Tone::Dim));
             }
             // The processors: this process's share of all of them, and the
-            // whole PC's (near 100% the PC is the limit, not the card).
+            // whole PC's (plus live package temp when available).
             if let Some((own, pc, busiest)) = super::cpu_percent() {
-                let tone = if pc >= 90.0 { Tone::Fixed } else { Tone::Value };
-                rows.push(line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone));
+                let tone = if pc >= 90.0 || hw.cpu_temp_c.is_some_and(|c| c >= 90) {
+                    Tone::Fixed
+                } else {
+                    Tone::Value
+                };
+                let cpu_text = match hw.cpu_temp_c {
+                    Some(c) => format!("{own:.0}%  PC {pc:.0}%  {c}C"),
+                    None => format!("{own:.0}%  PC {pc:.0}%"),
+                };
+                rows.push(line("CPU", cpu_text, tone));
                 if let Some(busiest) = busiest {
                     let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
                     rows.push(line("busiest thread", format!("{busiest:.0}%"), tone));
@@ -801,6 +1031,7 @@ mod sampler {
                     rows.push(line("busiest thread", "-", Tone::Dim));
                 }
             }
+            rows.push(rule());
             // Memory: the process's private memory in the PC's physical
             // memory (`crate::host::private_resident`); the card's own memory in
             // use, the target the layer aims to stay under
@@ -861,6 +1092,20 @@ mod sampler {
     mod tests {
         use super::*;
         use crate::framewarp::OverlayStats;
+
+        #[test]
+        fn hwmon_parser_converts_sysfs_units_and_bounds() {
+            let hw = parse_hw_telemetry(Some(97), Some(58_000), Some(66_000), Some(195_000_000), Some(2_640_000_000), Some(62_000));
+            assert_eq!(hw.gpu_busy_pct, Some(97));
+            assert_eq!(hw.gpu_edge_c, Some(58));
+            assert_eq!(hw.gpu_junc_c, Some(66));
+            assert!((hw.gpu_watts.unwrap() - 195.0).abs() < 0.01);
+            assert_eq!(hw.gpu_mhz, Some(2640));
+            assert_eq!(hw.cpu_temp_c, Some(62));
+            let row = compact_gpu_line(hw, 90.0).expect("compact gpu row");
+            assert_eq!(row.spans[1].text, "97%  58C  195W");
+            assert!(row.spans[0].text.len() + 1 + row.spans[1].text.len() <= COLUMNS as usize);
+        }
 
         #[test]
         fn vram_rows_distinguish_target_from_dxgi_budget() {

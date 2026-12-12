@@ -2176,9 +2176,14 @@ pub(crate) fn submission() {
 // `LARP_COMPACT_TEXTURES=0` opts out of the compaction (read once), which
 // is on by default, so it can be A/B benchmarked.
 
-/// The most bytes and textures moved at one look.
-const COMPACT_MOST_BYTES: u64 = 32 << 20;
-const COMPACT_MOST_TEXTURES: usize = 48;
+/// The most bytes and textures moved at one look (kept modest so compaction
+/// never spikes a single frame's copy queue).
+const COMPACT_MOST_BYTES: u64 = 8 << 20;
+const COMPACT_MOST_TEXTURES: usize = 12;
+/// Frames to back off after hitting `COMPACT_MOST_REFUSED` (`no_room`) so
+/// compaction does not spin every frame when heaps have no room.
+const COMPACT_REFUSED_BACKOFF_FRAMES: u64 = 60;
+static COMPACT_SKIP_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// The most sparse heaps looked at, and what a heap holds at most to be one
 /// (thousandths of its size).
 const COMPACT_HEAPS: usize = 64;
@@ -2227,6 +2232,9 @@ fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
 /// fragmentation without holding up streaming workers on the handles lock.
 /// The move itself always rechecks the live handles and the allocator.
 fn check_compaction() {
+    if crate::frame::current() < COMPACT_SKIP_UNTIL.load(Relaxed) {
+        return;
+    }
     static COMPACT_ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let always = *COMPACT_ALWAYS.get_or_init(|| {
         std::env::var("LARP_COMPACT_TEXTURES")
@@ -2339,6 +2347,9 @@ fn compact(m: &mut Mips, sparse: &[u64]) {
         }
         moved += 1;
         bytes += size;
+    }
+    if refused >= COMPACT_MOST_REFUSED && moved == 0 {
+        COMPACT_SKIP_UNTIL.store(frame.saturating_add(COMPACT_REFUSED_BACKOFF_FRAMES), Relaxed);
     }
     COMPACTED[0].fetch_add(moved as u64, Relaxed);
     COMPACTED[1].fetch_add(bytes, Relaxed);

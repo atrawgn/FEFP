@@ -36,6 +36,29 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'sumud',
+    backendPreset: 'sumud',
+    name: 'Sumud',
+    tagline: 'Obsidian, crimson & heritage emerald',
+    scheme: 'dark',
+    tokens: {
+      bg: '#090b0a',
+      'bg-elevated': '#101412',
+      surface: '#171d1a',
+      'surface-hover': '#212924',
+      border: '#26302a',
+      'border-strong': '#3d4b42',
+      fg: '#f7f8f6',
+      'fg-muted': '#a7b2ab',
+      'fg-subtle': '#6e7b73',
+      accent: '#e11d2a',
+      'accent-fg': '#ffffff',
+      ok: '#22c55e',
+      warn: '#f59e0b',
+      danger: '#ef4444',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
     name: 'Ember',
@@ -205,7 +228,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'sumud'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
@@ -271,5 +294,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* FEFP Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

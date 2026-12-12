@@ -116,12 +116,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          TITLE="VODKA ${TAG} (Linux / AMD)"
+          TITLE="FEFP ${TAG} (Linux / AMD)"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/vodka-linux-amd.zip dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" dist/fefp-linux-amd.zip dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" \
-              dist/vodka-linux-amd.zip \
+              dist/fefp-linux-amd.zip \
               dist/SHA256SUMS.txt \
               --target "${{ github.sha }}" \
               --title "$TITLE" \

@@ -61,9 +61,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::Interface;
 
@@ -141,7 +141,45 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+/// Smoothed input-to-GPU-finish latency in tenths of a millisecond (0: none yet).
+static LATENCY_MS_X10: AtomicU32 = AtomicU32::new(0);
 const NONE: u8 = u8::MAX;
+
+/// `LARP_SW_REFLEX=0` disables the CPU-side just-in-time low-latency fallback
+/// used on GPUs/drivers without NVAPI Reflex (e.g. AMD RADV under Linux/Proton).
+fn software_allowed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_SW_REFLEX")
+            .ok()
+            .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Measured input-to-GPU-completion latency in milliseconds, if recent frames
+/// carried tick timestamps.
+pub(crate) fn latency_ms() -> Option<f32> {
+    let v = LATENCY_MS_X10.load(Relaxed);
+    (v > 0).then(|| v as f32 / 10.0)
+}
+
+/// Compact mode tag for the F9 performance HUD.
+pub(crate) fn mode_tag() -> Option<&'static str> {
+    if crate::antilag2::active() {
+        return Some("AntiLag2");
+    }
+    if !ACTIVE.load(Relaxed) {
+        return None;
+    }
+    let boost = GIVEN.load(Relaxed) == Mode::Boost as u8;
+    Some(match (SOFTWARE.load(Relaxed), boost) {
+        (true, true) => "LowLat+",
+        (true, false) => "LowLat",
+        (false, true) => "Reflex+",
+        (false, false) => "Reflex",
+    })
+}
 
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
@@ -161,6 +199,16 @@ pub fn status() -> String {
     if GIVEN.load(Relaxed) != wanted {
         return "Given to the driver at the title's next frame.".to_owned();
     }
+    if wanted != Mode::Off as u8 && SOFTWARE.load(Relaxed) {
+        if crate::antilag2::active() {
+            return "Paused while hardware AMD Anti-Lag 2 is active.".to_owned();
+        }
+        let boost = if wanted == Mode::Boost as u8 { " (boost)" } else { "" };
+        return match latency_ms() {
+            Some(ms) => format!("Software low-latency{boost} active ({ms:.1} ms)."),
+            None => format!("Software low-latency{boost} active (just-in-time pacing)."),
+        };
+    }
     match API.get() {
         Some(Err(why)) if wanted != Mode::Off as u8 => format!("Not there: {why}."),
         _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => "The driver refused the mode.".to_owned(),
@@ -178,11 +226,12 @@ fn reflex_with_xefg() -> bool {
 
 /// Where the calls go: Streamline's where it is set up
 /// (`crate::streamline`: DLSS frame generation needs Reflex to go through
-/// it), else NVAPI's.
+/// it), NVAPI's when the driver supports it, else our software JIT pacer.
 #[derive(Clone, Copy)]
 enum Backend {
     Nvapi(&'static Api),
     Streamline,
+    Software { boost: bool },
 }
 
 /// Effective Reflex mode:
@@ -224,6 +273,9 @@ fn api() -> Option<Backend> {
     if crate::streamline::active() {
         return Some(Backend::Streamline);
     }
+    if SOFTWARE.load(Relaxed) {
+        return Some(Backend::Software { boost: wanted == Mode::Boost as u8 });
+    }
     API.get()?.as_ref().ok().map(Backend::Nvapi)
 }
 
@@ -257,12 +309,13 @@ fn give(wanted: u8) {
             tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
         }
         ACTIVE.store(given, Relaxed);
+        SOFTWARE.store(false, Relaxed);
         GIVEN.store(wanted, Relaxed);
         return;
     }
     // Off with NVAPI never loaded: nothing to tell the driver.
     let api = if on { Some(API.get_or_init(load)) } else { API.get() };
-    let active = match api {
+    let hw_active = match api {
         None => false,
         Some(Err(why)) => {
             if on {
@@ -300,7 +353,17 @@ fn give(wanted: u8) {
             }
         }
     };
-    ACTIVE.store(active, Relaxed);
+    let sw_active = on && !hw_active && software_allowed();
+    if sw_active {
+        tracing::info!(
+            boost = wanted == Mode::Boost as u8,
+            "Reflex: software low-latency pacing active (just-in-time simulation start)"
+        );
+    } else if !on && SOFTWARE.load(Relaxed) {
+        tracing::info!("Reflex: software low-latency pacing off");
+    }
+    SOFTWARE.store(sw_active, Relaxed);
+    ACTIVE.store(hw_active || sw_active, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
 
@@ -418,6 +481,157 @@ static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
 static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
+/// CPU-side just-in-time frame pacer and input-to-GPU latency estimator.
+/// Used for sleep pacing when `Backend::Software` is active (e.g. AMD RADV
+/// where NVAPI Reflex is unavailable), and passively for live latency readout
+/// in all modes.
+struct SoftwarePacer {
+    /// Recent `(frame, post_sleep_tick_at)` timestamps.
+    ticks: VecDeque<(u64, Instant)>,
+    /// Submitted presents not yet landed on the GPU: `(submit_at, Option<tick_at>)`.
+    in_flight: VecDeque<(Instant, Option<Instant>)>,
+    /// Timestamp of the last GPU present completion.
+    last_gpu_done: Option<Instant>,
+    /// Smoothed GPU frame interval in microseconds.
+    gpu_interval_us: f64,
+    /// Smoothed CPU tick-to-submit lead time in microseconds.
+    cpu_lead_us: f64,
+    /// Adaptive safety margin before estimated GPU completion (microseconds).
+    margin_us: f64,
+    /// Smoothed end-to-end input-to-GPU-finish latency (milliseconds).
+    latency_ms: f64,
+}
+
+impl Default for SoftwarePacer {
+    fn default() -> Self {
+        Self {
+            ticks: VecDeque::with_capacity(8),
+            in_flight: VecDeque::with_capacity(6),
+            last_gpu_done: None,
+            gpu_interval_us: 16_667.0,
+            cpu_lead_us: 4_000.0,
+            margin_us: 2_000.0,
+            latency_ms: 0.0,
+        }
+    }
+}
+
+impl SoftwarePacer {
+    const STALE: Duration = Duration::from_millis(250);
+    const MAX_SLEEP_US: u64 = 50_000;
+
+    fn note_tick(&mut self, frame: u64, at: Instant) {
+        if self.ticks.len() >= 8 {
+            self.ticks.pop_front();
+        }
+        self.ticks.push_back((frame, at));
+    }
+
+    fn take_tick(&mut self, frame: u64) -> Option<Instant> {
+        let pos = self.ticks.iter().position(|&(f, _)| f == frame)?;
+        let (_, at) = self.ticks.remove(pos)?;
+        // Drop older unconsumed ticks so stale entries never linger.
+        while self.ticks.front().is_some_and(|&(f, _)| f < frame) {
+            self.ticks.pop_front();
+        }
+        Some(at)
+    }
+
+    /// Computes how long (in microseconds) the update thread should sleep
+    /// before starting the next game tick so its submission lands just before
+    /// the GPU finishes the currently in-flight frame.
+    fn sleep_us(&mut self, now: Instant, boost: bool) -> u64 {
+        let Some(last_done) = self.last_gpu_done else {
+            return 0;
+        };
+        if now.saturating_duration_since(last_done) > Self::STALE {
+            self.in_flight.clear();
+            return 0;
+        }
+        let queued = self.in_flight.len();
+        if queued == 0 {
+            return 0;
+        }
+        let floor = if boost { 700.0 } else { 1_200.0 };
+        let margin = self.margin_us.max(floor);
+        // Aim to start the new tick `cpu_lead + margin` before the oldest
+        // queued GPU frame finishes (or slightly later if 2+ frames already sit
+        // in the GPU queue).
+        let frames_ahead = (queued as f64).min(2.0);
+        let target_offset_us = (self.gpu_interval_us * frames_ahead) - (self.cpu_lead_us + margin);
+        if target_offset_us <= 0.0 {
+            return 0;
+        }
+        let elapsed_since_done_us = now.saturating_duration_since(last_done).as_micros() as f64;
+        let wait_us = target_offset_us - elapsed_since_done_us;
+        if wait_us <= 200.0 {
+            return 0;
+        }
+        let cap = (self.gpu_interval_us as u64).min(Self::MAX_SLEEP_US);
+        (wait_us as u64).min(cap)
+    }
+
+    fn on_submit(&mut self, frame: u64, now: Instant, boost: bool) {
+        let tick_at = self.take_tick(frame);
+        if let Some(tick) = tick_at {
+            let lead = now.saturating_duration_since(tick).as_micros() as f64;
+            if (200.0..=150_000.0).contains(&lead) {
+                // Fast attack so CPU spikes never starve the GPU; gentle decay.
+                let alpha = if lead > self.cpu_lead_us { 0.35 } else { 0.08 };
+                self.cpu_lead_us += (lead - self.cpu_lead_us) * alpha;
+            }
+        }
+        let floor = if boost { 700.0 } else { 1_200.0 };
+        if self.in_flight.is_empty() {
+            // Previous frame had already finished on the GPU: nudge margin up
+            // slightly so we never create a GPU bubble.
+            self.margin_us = (self.margin_us + 350.0).min(5_000.0);
+        } else {
+            // Arrived while GPU was still busy: gently tighten margin toward floor.
+            self.margin_us = (self.margin_us - 40.0).max(floor);
+        }
+        while self.in_flight.len() >= 4 {
+            self.in_flight.pop_front();
+        }
+        self.in_flight.push_back((now, tick_at));
+    }
+
+    fn on_gpu_landed(&mut self, at: Instant) -> Option<f32> {
+        if let Some(prev) = self.last_gpu_done {
+            let dt = at.saturating_duration_since(prev).as_micros() as f64;
+            if (2_000.0..=100_000.0).contains(&dt) {
+                self.gpu_interval_us += (dt - self.gpu_interval_us) * 0.15;
+            }
+        }
+        self.last_gpu_done = Some(at);
+        let (_, tick_at) = self.in_flight.pop_front()?;
+        let tick = tick_at?;
+        let ms = at.saturating_duration_since(tick).as_secs_f64() * 1e3;
+        if (1.0..=250.0).contains(&ms) {
+            self.latency_ms = if self.latency_ms == 0.0 {
+                ms
+            } else {
+                self.latency_ms + (ms - self.latency_ms) * 0.15
+            };
+            return Some(self.latency_ms as f32);
+        }
+        None
+    }
+}
+
+fn pacer() -> std::sync::MutexGuard<'static, SoftwarePacer> {
+    static PACER: OnceLock<Mutex<SoftwarePacer>> = OnceLock::new();
+    PACER.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Records that a presented frame's GPU work completed at `at`, updating
+/// software low-latency pacing and measured input-to-GPU latency.
+pub(crate) fn gpu_landed(at: Instant) {
+    if let Some(ms) = pacer().on_gpu_landed(at) {
+        LATENCY_MS_X10.store((ms * 10.0).round().clamp(1.0, 9999.0) as u32, Relaxed);
+    }
+}
+
 fn mark(api: Backend, frame: u64, kind: Kind) {
     let given = match api {
         Backend::Streamline => crate::streamline::marker(kind as u32, frame),
@@ -426,6 +640,7 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
             // SAFETY: the host device and a structure of the version it names.
             unsafe { (api.marker)(api.device as *mut c_void, &mut marker) == 0 }
         }
+        Backend::Software { .. } => true,
     };
     if !given {
         REFUSED.fetch_add(1, Relaxed);
@@ -435,16 +650,33 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
-    let Some(api) = api() else { return };
+    let api = api();
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
-    {
+    let before = Instant::now();
+    // Hardware AMD Anti-Lag 2 takes precedence over software JIT sleep so the
+    // two never double-sleep on AMD GPUs.
+    let al2_slept = !matches!(api, Some(Backend::Streamline | Backend::Nvapi(_)))
+        && crate::antilag2::sleep();
+    if al2_slept {
+        let slept = before.elapsed().as_micros() as u64;
+        crate::host::note_hitch_us(crate::host::HITCH_REFLEX, slept);
+        SLEEPS.fetch_add(1, Relaxed);
+        SLEPT_US.fetch_add(slept, Relaxed);
+        LONGEST_US.fetch_max(slept, Relaxed);
+    } else if let Some(api) = api {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
-        let before = Instant::now();
         let slept_ok = match api {
             Backend::Streamline => crate::streamline::reflex_sleep(frame),
             // SAFETY: the host device.
             Backend::Nvapi(api) => unsafe { (api.sleep)(api.device as *mut c_void) == 0 },
+            Backend::Software { boost } => {
+                let wait_us = pacer().sleep_us(before, boost);
+                if wait_us > 0 {
+                    crate::frame::sleep_then_spin(Duration::from_micros(wait_us));
+                }
+                true
+            }
         };
         if !slept_ok {
             REFUSED.fetch_add(1, Relaxed);
@@ -454,9 +686,11 @@ pub fn tick_begin() {
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        mark(api, frame, Kind::SimulationStart);
     }
+    // Stamp AFTER sleeping: the game polls mouse/pad input right after this returns.
+    pacer().note_tick(frame, Instant::now());
     TICK.store(frame, Relaxed);
-    mark(api, frame, Kind::SimulationStart);
 }
 
 /// The game tick [`tick_begin`] opened has returned.
@@ -491,9 +725,6 @@ pub fn frame_posted(token: u64) {
         NOT_BEGUN.fetch_add(u64::from(built != 0), Relaxed);
         return;
     }
-    if !ACTIVE.load(Relaxed) {
-        return;
-    }
     let frame = if built != 0 { (built, true) } else { (number(), false) };
     let mut submitting = submitting();
     submitting.posted.push_back(frame);
@@ -506,21 +737,26 @@ pub fn frame_posted(token: u64) {
 /// The title's submit thread begins a frame at the origin event: the oldest
 /// posted one, or with none posted one of its own.
 pub(crate) fn submit_begin() {
-    let Some(api) = api() else { return };
     let frame = {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
         frame.0
     };
-    mark(api, frame, Kind::SubmitStart);
+    if let Some(api) = api() {
+        mark(api, frame, Kind::SubmitStart);
+    }
 }
 
 /// The title presents: the frame its submission ends and its present
 /// begins with, for [`present_end`]; 0 without the mode.
 pub(crate) fn present_begin() -> u64 {
-    let Some(api) = api() else { return 0 };
+    let api = api();
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let boost = matches!(api, Some(Backend::Software { boost: true }));
+    pacer().on_submit(frame, Instant::now(), boost);
+    crate::antilag2::mark_end_of_frame_rendering();
+    let Some(api) = api else { return 0 };
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     mark(api, frame, Kind::SubmitEnd);
     mark(api, frame, Kind::PresentStart);
@@ -546,14 +782,67 @@ pub(crate) fn line() {
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     tracing::debug!(
-        "Reflex since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
+        "Reflex{} since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; latency {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
+        if SOFTWARE.load(Relaxed) { " (software)" } else { "" },
         sleeps,
         slept as f64 / 1e3 / sleeps.max(1) as f64,
         LONGEST_US.swap(0, Relaxed) as f64 / 1e3,
+        latency_ms().unwrap_or(0.0),
         OF_A_TICK.swap(0, Relaxed),
         OF_THEIR_OWN.swap(0, Relaxed),
         NOT_BEGUN.swap(0, Relaxed),
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn software_pacer_sleeps_when_gpu_bound_and_preserves_margin() {
+        let mut p = SoftwarePacer::default();
+        let t0 = Instant::now();
+        // Establish 20 ms GPU frame interval and 6 ms CPU lead.
+        p.gpu_interval_us = 20_000.0;
+        p.cpu_lead_us = 6_000.0;
+        p.margin_us = 2_000.0;
+        p.last_gpu_done = Some(t0);
+        // Frame 1 is in flight on the GPU.
+        p.note_tick(1, t0);
+        p.on_submit(1, t0 + Duration::from_millis(6), false);
+        // Tick 2 starts at t0 + 6 ms: target start is 20 - (6 + margin) ~ 12 ms -> ~5-6 ms sleep.
+        let wait = p.sleep_us(t0 + Duration::from_millis(6), false);
+        assert!((3_000..=7_000).contains(&wait), "expected ~5-6 ms JIT sleep, got {wait} us");
+        // Boost uses tighter margin floor -> sleeps at least as much or more once margin settles.
+        p.margin_us = 800.0;
+        let wait_on = p.sleep_us(t0 + Duration::from_millis(6), false);
+        let wait_boost = p.sleep_us(t0 + Duration::from_millis(6), true);
+        assert!(wait_boost > wait_on, "boost ({wait_boost}) should sleep slightly longer than on ({wait_on})");
+    }
+
+    #[test]
+    fn software_pacer_never_sleeps_when_idle_or_stale() {
+        let mut p = SoftwarePacer::default();
+        let t0 = Instant::now();
+        assert_eq!(p.sleep_us(t0, false), 0);
+        p.last_gpu_done = Some(t0);
+        // No frame in flight on the GPU: never starve the GPU.
+        assert_eq!(p.sleep_us(t0 + Duration::from_millis(2), false), 0);
+        // Stale GPU timestamp (>250 ms): reset and never stall.
+        p.in_flight.push_back((t0 + Duration::from_millis(5), Some(t0)));
+        assert_eq!(p.sleep_us(t0 + Duration::from_millis(300), false), 0);
+        assert!(p.in_flight.is_empty());
+    }
+
+    #[test]
+    fn software_pacer_measures_end_to_end_latency() {
+        let mut p = SoftwarePacer::default();
+        let t0 = Instant::now();
+        p.note_tick(1, t0);
+        p.on_submit(1, t0 + Duration::from_millis(6), false);
+        let ms = p.on_gpu_landed(t0 + Duration::from_millis(26)).expect("latency sample");
+        assert!((ms - 26.0).abs() < 0.2, "expected ~26.0 ms latency, got {ms}");
+    }
 }

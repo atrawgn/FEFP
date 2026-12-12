@@ -11,7 +11,7 @@ usage() {
   cat <<'EOF'
 Usage: linux/package-release.sh [options]
 
-Build (if needed) and package vodka-linux-amd.zip + SHA256SUMS.txt for GitHub Releases
+Build (if needed) and package fefp-linux-amd.zip + SHA256SUMS.txt for GitHub Releases
 (consumed by the Linux launcher's built-in updater).
 
 Options:
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  printf '==> Building vodka.exe and replacement shaders...\n'
+  printf '==> Building fefp.exe and replacement shaders...\n'
   "$SCRIPT_DIR/build.sh"
 
   printf '==> Building native Linux launcher UI...\n'
@@ -48,11 +48,11 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   cargo build --release --manifest-path "$ROOT_DIR/launcher/src-tauri/Cargo.toml"
 fi
 
-LAUNCHER_BIN="$ROOT_DIR/launcher/src-tauri/target/release/larp-launcher"
-VODKA_EXE="$ROOT_DIR/target/x86_64-pc-windows-msvc/release/vodka.exe"
+LAUNCHER_BIN="$ROOT_DIR/launcher/src-tauri/target/release/fefp-launcher"
+FEFP_EXE="$ROOT_DIR/target/x86_64-pc-windows-msvc/release/fefp.exe"
 SHADER_DIR="$ROOT_DIR/target/shader-replace"
 
-for req in "$LAUNCHER_BIN" "$VODKA_EXE"; do
+for req in "$LAUNCHER_BIN" "$FEFP_EXE"; do
   if [[ ! -f "$req" ]]; then
     printf 'error: missing required build artifact: %s\n' "$req" >&2
     exit 1
@@ -64,14 +64,14 @@ if [[ ! -d "$SHADER_DIR" ]]; then
 fi
 
 mkdir -p "$OUT_DIR"
-ZIP_PATH="$OUT_DIR/vodka-linux-amd.zip"
+ZIP_PATH="$OUT_DIR/fefp-linux-amd.zip"
 SUMS_PATH="$OUT_DIR/SHA256SUMS.txt"
 
 printf '==> Packaging %s...\n' "$ZIP_PATH"
-python3 - "$ROOT_DIR" "$ZIP_PATH" "$LAUNCHER_BIN" "$VODKA_EXE" "$SHADER_DIR" <<'PY'
+python3 - "$ROOT_DIR" "$ZIP_PATH" "$LAUNCHER_BIN" "$FEFP_EXE" "$SHADER_DIR" <<'PY'
 import os, sys, zipfile
 
-root, zip_path, launcher_bin, vodka_exe, shader_dir = sys.argv[1:6]
+root, zip_path, launcher_bin, fefp_exe, shader_dir = sys.argv[1:6]
 
 def add_file(zf, src, arcname, mode):
     info = zipfile.ZipInfo(arcname)
@@ -81,8 +81,8 @@ def add_file(zf, src, arcname, mode):
         zf.writestr(info, f.read())
 
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-    add_file(zf, launcher_bin, "vodka-launcher", 0o755)
-    add_file(zf, vodka_exe, "vodka.exe", 0o755)
+    add_file(zf, launcher_bin, "fefp-launcher", 0o755)
+    add_file(zf, fefp_exe, "fefp.exe", 0o755)
 
     for name in sorted(os.listdir(shader_dir)):
         src = os.path.join(shader_dir, name)
@@ -110,12 +110,12 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compressle
             add_file(zf, src, arcname, 0o644)
 PY
 
-(cd "$OUT_DIR" && sha256sum "vodka-linux-amd.zip" > "$SUMS_PATH")
+(cd "$OUT_DIR" && sha256sum "fefp-linux-amd.zip" > "$SUMS_PATH")
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/launcher/src-tauri/Cargo.toml" | head -n 1)"
-printf '\nPackaged Linux/AMD release v%s:\n' "${VERSION:-unknown}"
+printf '\nPackaged FEFP Linux/AMD release v%s:\n' "${VERSION:-unknown}"
 printf '  %s\n' "$ZIP_PATH"
 printf '  %s\n' "$SUMS_PATH"
-printf '\nUpload both files to a GitHub Release on atrawgn/new-larp (tag v%s):\n' "${VERSION:-unknown}"
-printf '  gh release create v%s "%s" "%s" --title "VODKA v%s (Linux / AMD)"\n' \
+printf '\nUpload both files to a GitHub Release on atrawgn/FEFP (tag v%s):\n' "${VERSION:-unknown}"
+printf '  gh release create v%s "%s" "%s" --title "FEFP v%s (Linux / AMD)"\n' \
   "${VERSION:-unknown}" "$ZIP_PATH" "$SUMS_PATH" "${VERSION:-unknown}"

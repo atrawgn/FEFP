@@ -656,8 +656,26 @@ fn notify_done() {
     }
 }
 
-/// Waiting allowed per title frame, over all threads.
+/// Waiting allowed per title frame during startup preload (`HOLD`), and a
+/// tight live-gameplay cap so encountering new story shaders compiles
+/// asynchronously on background workers instead of stalling the frame for 500 ms.
+/// Override via `LARP_PSO_WAIT_MS`.
 const WAIT_BUDGET: Duration = Duration::from_millis(500);
+const LIVE_WAIT_BUDGET: Duration = Duration::from_millis(8);
+
+fn wait_budget() -> Duration {
+    static OVERRIDE: OnceLock<Option<Duration>> = OnceLock::new();
+    let custom = *OVERRIDE.get_or_init(|| {
+        std::env::var("LARP_PSO_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+    });
+    if let Some(ms) = custom {
+        return ms;
+    }
+    if HOLD.load(Ordering::Relaxed) { WAIT_BUDGET } else { LIVE_WAIT_BUDGET }
+}
 
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
@@ -1564,12 +1582,13 @@ fn wait(p: &Pending, frame: u64) {
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    let budget = wait_budget();
     let left = {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.0 != frame {
             *spent = (frame, Duration::ZERO);
         }
-        let left = WAIT_BUDGET.saturating_sub(spent.1);
+        let left = budget.saturating_sub(spent.1);
         spent.1 += left;
         left
     };
@@ -1577,9 +1596,10 @@ fn wait(p: &Pending, frame: u64) {
         return;
     }
     let started = Instant::now();
-    // (A graphics pipeline takes a driver well under the budget mostly;
-    // one made here can take longer, and the frame's budget is spent then.)
-    if !p.computes() && claim(p) {
+    // During startup preload (`HOLD`), compiling graphics PSOs inline is fine.
+    // Once live gameplay is running, let background workers compile new story
+    // PSOs asynchronously so the title's recording thread never freezes mid-frame.
+    if HOLD.load(Ordering::Relaxed) && !p.computes() && claim(p) {
         make_here(p);
     } else {
         until_made(p, left);

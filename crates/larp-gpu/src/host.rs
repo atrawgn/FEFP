@@ -1380,15 +1380,25 @@ fn present_ahead(flown: u64, air: u64, call: std::time::Duration) {
 
 /// Submissions up to `last` have landed: the presents among them.
 fn presents_landed(last: u64) {
-    let mut p = presents_ahead();
-    let Some(p) = p.as_mut() else { return };
-    while let Some(&(flown, since)) = p.flying.front() {
-        if flown > last {
-            break;
+    let mut landed = 0u32;
+    {
+        let mut guard = presents_ahead();
+        let Some(p) = guard.as_mut() else { return };
+        while let Some(&(flown, since)) = p.flying.front() {
+            if flown > last {
+                break;
+            }
+            p.flying.pop_front();
+            let us = since.elapsed().as_micros() as u64;
+            p.land = (p.land.0 + 1, p.land.1 + us, p.land.2.max(us));
+            landed += 1;
         }
-        p.flying.pop_front();
-        let us = since.elapsed().as_micros() as u64;
-        p.land = (p.land.0 + 1, p.land.1 + us, p.land.2.max(us));
+    }
+    if landed > 0 {
+        let now = std::time::Instant::now();
+        for _ in 0..landed {
+            crate::reflex::gpu_landed(now);
+        }
     }
 }
 
@@ -14947,12 +14957,11 @@ impl Host {
                     }
                 })
                 .flatten();
-            // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
-            // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
-            // transition directly `state -> PRESENT` below.
+            // The layer's alpha-blended glass panels over the frame (expects `back` in RENDER_TARGET).
+            // When the overlay is hidden, transition directly `state -> PRESENT` below.
             let overlay = if crate::overlay::shown() {
-                if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
                 crate::overlay::record(self, list, &back, format, width, height)
             } else {
@@ -14994,6 +15003,8 @@ impl Host {
                 let called = std::time::Instant::now();
                 if xefg {
                     crate::xefg::before_present();
+                } else {
+                    crate::antilag2::set_frame_gen_frame_type(false);
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();

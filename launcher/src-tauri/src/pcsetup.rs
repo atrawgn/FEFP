@@ -764,14 +764,14 @@ fn check_prefix(config: &Config) -> Check {
             "prefix",
             title,
             Status::Ok,
-            format!("{} · vodka.exe set to Win11 (FSR FG ready) · native d3dcompiler_47.dll installed.", prefix.display()),
+            format!("{} · fefp.exe set to Win11 (FSR FG ready) · native d3dcompiler_47.dll installed.", prefix.display()),
         )
     } else if !win11 {
         Check::new(
             "prefix",
             title,
             Status::Warn,
-            format!("{} is missing AppDefaults\\vodka.exe = win11 (needed for AMD FSR Frame Generation).", prefix.display()),
+            format!("{} is missing AppDefaults\\fefp.exe = win11 (needed for AMD FSR Frame Generation).", prefix.display()),
         )
         .fix("Configure Proton prefix", false, false)
     } else {
@@ -779,7 +779,7 @@ fn check_prefix(config: &Config) -> Check {
             "prefix",
             title,
             Status::Warn,
-            format!("{} has vodka.exe = win11, but native d3dcompiler_47.dll was not detected; run linux/setup.sh if shader compilation fails.", prefix.display()),
+            format!("{} has fefp.exe = win11, but native d3dcompiler_47.dll was not detected; run linux/setup.sh if shader compilation fails.", prefix.display()),
         )
     }
 }

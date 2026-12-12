@@ -140,7 +140,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "sumud".into(),
             colors: Default::default(),
         }
     }
@@ -251,6 +251,8 @@ impl Config {
             .into_iter()
             .flat_map(|dir| {
                 [
+                    dir.join("fefp.exe"),
+                    dir.join("bin").join("fefp.exe"),
                     dir.join("vodka.exe"),
                     dir.join("bin").join("vodka.exe"),
                     dir.join("larp.exe"),
@@ -268,12 +270,18 @@ impl Config {
             }
         });
         let safe_base_data = if cfg!(target_os = "linux") || is_in_source_tree(base) {
-            xdg_data_dir().join("vodka").join("data")
+            let legacy_vodka_data = xdg_data_dir().join("vodka").join("data");
+            let fefp_data = xdg_data_dir().join("fefp").join("data");
+            if !fefp_data.join("7952987A").is_dir() && legacy_vodka_data.join("7952987A").is_dir() {
+                legacy_vodka_data
+            } else {
+                fefp_data
+            }
         } else {
             base.join("data")
         };
         let safe_base_cache = if cfg!(target_os = "linux") || is_in_source_tree(base) {
-            xdg_cache_dir().join("vodka")
+            xdg_cache_dir().join("fefp")
         } else {
             base.join("cache")
         };
@@ -339,51 +347,59 @@ impl Config {
 
     pub fn load(base: &Path) -> Result<Self> {
         let path = base.join("launcher-config.json");
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let mut config: Self = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("Reading {}", path.display()))?;
-                let beside = env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(Path::to_owned));
-                let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
-                let clamped = config.launch.subrender_workers.clamp(5, 8);
-                if clamped != config.launch.subrender_workers {
-                    config.launch.subrender_workers = clamped;
-                    dirty = true;
+        let (bytes, migrated_from_legacy) = match fs::read(&path) {
+            Ok(bytes) => (bytes, false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(legacy_bytes) = read_legacy_vodka_config(base) {
+                    (legacy_bytes, true)
+                } else {
+                    return Ok(Self::initial(base));
                 }
-                if config.launch.rt != "hardware" {
-                    config.launch.rt = "hardware".into();
-                    dirty = true;
-                }
-                if cfg!(target_os = "linux") {
-                    if config.paths.proton_path.as_os_str().is_empty()
-                        && let Some(first) = find_proton_installations().into_iter().next()
-                    {
-                        config.paths.proton_path = first.path;
-                        dirty = true;
-                    }
-                    if config.paths.wine_prefix.as_os_str().is_empty() {
-                        config.paths.wine_prefix = default_wine_prefix();
-                        dirty = true;
-                    }
-                }
-                if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
-                    config.language = default_language();
-                    dirty = true;
-                }
-                if !SUPPORTED_GAME_LANGUAGES.contains(&config.launch.game_language.as_str()) {
-                    config.launch.game_language = "auto".into();
-                    dirty = true;
-                }
-                if dirty {
-                    let _ = config.save(base);
-                }
-                Ok(config)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::initial(base)),
-            Err(error) => Err(error).with_context(|| format!("Opening {}", path.display())),
+            Err(error) => return Err(error).with_context(|| format!("Opening {}", path.display())),
+        };
+        let mut config: Self = serde_json::from_slice(&bytes)
+            .with_context(|| format!("Reading {}", path.display()))?;
+        let beside = env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_owned));
+        let mut dirty = migrated_from_legacy | migrate_core_exe(&mut config.paths, beside.as_deref());
+        if migrated_from_legacy && config.theme.preset == "ember" && config.theme.colors.is_empty() {
+            config.theme.preset = "sumud".into();
         }
+        let clamped = config.launch.subrender_workers.clamp(5, 8);
+        if clamped != config.launch.subrender_workers {
+            config.launch.subrender_workers = clamped;
+            dirty = true;
+        }
+        if config.launch.rt != "hardware" {
+            config.launch.rt = "hardware".into();
+            dirty = true;
+        }
+        if cfg!(target_os = "linux") {
+            if config.paths.proton_path.as_os_str().is_empty()
+                && let Some(first) = find_proton_installations().into_iter().next()
+            {
+                config.paths.proton_path = first.path;
+                dirty = true;
+            }
+            if config.paths.wine_prefix.as_os_str().is_empty() {
+                config.paths.wine_prefix = default_wine_prefix();
+                dirty = true;
+            }
+        }
+        if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
+            config.language = default_language();
+            dirty = true;
+        }
+        if !SUPPORTED_GAME_LANGUAGES.contains(&config.launch.game_language.as_str()) {
+            config.launch.game_language = "auto".into();
+            dirty = true;
+        }
+        if dirty {
+            let _ = config.save(base);
+        }
+        Ok(config)
     }
 
     pub fn save(&self, base: &Path) -> Result<()> {
@@ -468,7 +484,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "sumud" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -526,7 +542,9 @@ pub fn is_launcher_exe(path: &Path) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| {
-            n.eq_ignore_ascii_case("vodka-launcher.exe")
+            n.eq_ignore_ascii_case("fefp-launcher.exe")
+                || n.eq_ignore_ascii_case("fefp-launcher")
+                || n.eq_ignore_ascii_case("vodka-launcher.exe")
                 || n.eq_ignore_ascii_case("larp-launcher.exe")
                 || n.eq_ignore_ascii_case("vodka-launcher")
                 || n.eq_ignore_ascii_case("larp-launcher")
@@ -554,11 +572,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the VODKA executable (vodka.exe)"
+                "Select the FEFP executable (fefp.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),
-                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
+                "That is the launcher itself (fefp-launcher). Select fefp.exe instead."
             );
         }
         "dataDir" => {
@@ -603,28 +621,52 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn read_legacy_vodka_config(base: &Path) -> Option<Vec<u8>> {
+    // Only auto-migrate when starting inside the real FEFP config directory,
+    // never inside isolated unit-test tempdirs.
+    let dir_name = base.file_name().and_then(|n| n.to_str())?;
+    if !dir_name.eq_ignore_ascii_case("app.fefp.launcher") {
+        return None;
+    }
+    let parent = base.parent()?;
+    fs::read(parent.join("app.skuza.vodka").join("launcher-config.json")).ok()
+}
+
 pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
     let is_legacy_name = paths
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| {
+            n.eq_ignore_ascii_case("vodka.exe") || n.eq_ignore_ascii_case("larp.exe")
+        });
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
+        let sibling = parent.join("fefp.exe");
         if sibling.is_file() {
             paths.larp_exe = sibling;
+            return true;
+        }
+    }
+    if is_legacy_name
+        && let Some(dir) = beside
+    {
+        let beside_fefp = dir.join("fefp.exe");
+        if beside_fefp.is_file() {
+            paths.larp_exe = beside_fefp;
             return true;
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in ["fefp.exe", "vodka.exe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                paths.larp_exe = candidate;
+                return true;
+            }
         }
     }
     false
@@ -648,13 +690,18 @@ fn xdg_cache_dir() -> PathBuf {
 
 pub fn default_wine_prefix() -> PathBuf {
     let data = xdg_data_dir();
-    let existing_larp = data.join("larp").join("pfx");
-    if existing_larp.join("pfx").join("system.reg").is_file()
-        || existing_larp.join("system.reg").is_file()
-    {
-        return existing_larp;
+    for existing in [
+        data.join("fefp").join("pfx"),
+        data.join("vodka").join("pfx"),
+        data.join("larp").join("pfx"),
+    ] {
+        if existing.join("pfx").join("system.reg").is_file()
+            || existing.join("system.reg").is_file()
+        {
+            return existing;
+        }
     }
-    data.join("vodka").join("pfx")
+    data.join("fefp").join("pfx")
 }
 
 fn parse_ge_proton_version(name: &str) -> Option<(u32, u32)> {
@@ -796,18 +843,34 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_larp_exe_to_vodka_exe() {
+    fn migrates_legacy_vodka_and_larp_exe_to_fefp_exe() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
+        let legacy = dir.path().join("vodka.exe");
+        let fefp = dir.path().join("fefp.exe");
         fs::write(&legacy, b"old").unwrap();
-        fs::write(&vodka, b"new").unwrap();
+        fs::write(&fefp, b"new").unwrap();
         let mut paths = Paths {
             larp_exe: legacy,
             ..Paths::default()
         };
         assert!(migrate_core_exe(&mut paths, None));
-        assert_eq!(paths.larp_exe, vodka);
+        assert_eq!(paths.larp_exe, fefp);
+
+        // Also test seamless Vodka -> FEFP config migration
+        let cfg_root = tempfile::tempdir().unwrap();
+        let vodka_cfg_dir = cfg_root.path().join("app.skuza.vodka");
+        let fefp_cfg_dir = cfg_root.path().join("app.fefp.launcher");
+        fs::create_dir_all(&vodka_cfg_dir).unwrap();
+        fs::create_dir_all(&fefp_cfg_dir).unwrap();
+        fs::write(
+            vodka_cfg_dir.join("launcher-config.json"),
+            r#"{"paths":{"gameDir":"/games/gtavi"},"theme":{"preset":"ember","colors":{}}}"#,
+        )
+        .unwrap();
+        let migrated = Config::load(&fefp_cfg_dir).unwrap();
+        assert_eq!(migrated.paths.game_dir, PathBuf::from("/games/gtavi"));
+        assert_eq!(migrated.theme.preset, "sumud");
+        assert!(fefp_cfg_dir.join("launcher-config.json").is_file());
     }
 
     #[test]

@@ -649,15 +649,15 @@ pub(crate) fn after_present() {
     }
 }
 
-/// `LARP_XEFG_UNLOCK_MFG`: unlock 3x/4x Multi-Frame Generation (and double-buffered
-/// output ring) in Intel `libxess_fg.dll` (XeSS SDK 3.x: `1.3.1.68` / `1.3.1.78` /
-/// `1.3.4.95`) on non-Intel GPUs using strict byte-verified in-memory patches
-/// (keeping the stock 2x model so no proprietary shader blobs are needed).
-/// On by default when XeFG is selected; set `=0` / `off` / `false` for stock 2x.
+/// `LARP_XEFG_UNLOCK_MFG=1`: opt-in experimental unlock of 3x/4x Multi-Frame
+/// Generation in Intel `libxess_fg.dll` on non-Intel GPUs. Off by default
+/// because the stock 2x model on non-Intel GPUs causes stutter and doubled
+/// latency at 3x/4x; native 2x on AMD/NVIDIA and 2x-4x on Intel Arc work
+/// without patching.
 fn unlock_mfg_enabled() -> bool {
     match std::env::var("LARP_XEFG_UNLOCK_MFG").ok().as_deref().map(str::trim) {
-        Some("0") | Some("off") | Some("false") => false,
-        _ => true,
+        Some("1") | Some("on") | Some("true") => true,
+        _ => false,
     }
 }
 

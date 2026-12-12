@@ -436,6 +436,7 @@ fn package_applicable(package: &Package) -> bool {
 fn local_fsr_sources() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join(".local/share/fefp/fsr"));
         dirs.push(home.join(".local/share/vodka/fsr"));
         dirs.push(home.join(".local/share/larp/fsr"));
     }
@@ -729,7 +730,13 @@ pub fn d4r_dir() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".local/share")
         });
-    data.join("vodka").join("d4r")
+    let fefp = data.join("fefp").join("d4r");
+    let legacy_vodka = data.join("vodka").join("d4r");
+    if !d4r_ready(&fefp) && d4r_ready(&legacy_vodka) {
+        legacy_vodka
+    } else {
+        fefp
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -963,7 +970,7 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".cache")
         })
-        .join("vodka");
+        .join("fefp");
     fs::create_dir_all(&cache)?;
     let zip_path = cache.join("d4r-nightly.20261130.zip");
 
@@ -1082,7 +1089,7 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
     let ini = dir.join("d4r/d4r.ini");
     if ini.is_file() {
         let _ = set_ini_key(&ini, "DLSS", "Model", "game");
-        let _ = set_ini_key(&ini, "Engine", "Enabled", if linux_has_rdna4() { "false" } else { "auto" });
+        let _ = set_ini_key(&ini, "Engine", "Enabled", "auto");
         let _ = set_ini_key(&ini, "Kernels", "NativeKernels", "on");
         let _ = set_ini_key(&ini, "Kernels", "NativeFp8", "on");
         let _ = set_ini_key(&ini, "Kernels", "Fp8Wmma", "true");

@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'FEFP Core (fefp.exe)',
+    shortLabel: 'fefp.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to fefp.exe',
   },
   {
     key: 'dataDir',
@@ -462,6 +462,7 @@ export const graphicsTabFields: string[] = [
   'texture_detail',
   'gamma',
   'perfOverlay',
+  'hud_corner',
   'hidePipelineBanner',
 ]
 
@@ -492,6 +493,7 @@ export const upscalingTabFields: string[] = [
   'frame_generator',
   'useMfgUnlocker',
   'reflex',
+  'anti_lag',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -536,6 +538,8 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Reduces the delay between input and what you see.',
+  anti_lag: 'Hardware AMD Anti-Lag 2 (VK_AMD_anti_lag on RADV / Adrenalin on Windows) to minimize input latency.',
+  hud_corner: 'Corner where the F9 performance telemetry card appears in-game.',
   texture_detail: 'Lower this if you run out of video memory.',
   motion_blur: 'Blurs movement to make it look smoother.',
   depth_of_field: 'Blurs objects outside the focus area.',
@@ -611,6 +615,17 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'on', label: 'On' },
     { value: 'boost', label: 'Boost' },
   ],
+  anti_lag: [
+    { value: 'default', label: 'Auto' },
+    { value: 'off', label: 'Off' },
+    { value: 'on', label: 'On' },
+  ],
+  hud_corner: [
+    { value: 'default', label: 'Top-Left', matches: ['default', 'top-left'] },
+    { value: 'top-right', label: 'Top-Right' },
+    { value: 'bottom-left', label: 'Bottom-Left' },
+    { value: 'bottom-right', label: 'Bottom-Right' },
+  ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },
     { value: '1 level down', label: '−1 Level' },
@@ -670,7 +685,8 @@ export const runtimeHighlights: Record<string, string> = {
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
-  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  brand: `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#101412" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.2"/><path d="M5 12.2 12 6.8l7 5.4" stroke="#e11d2a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.6 16.2 12 12.8l4.4 3.4" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 10.6 13.7 12.3 12 14 10.3 12.3Z" fill="#f7f8f6"/></svg>`,
+  github: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.4a6.6 6.6 0 0 0-2.09 12.86c.33.06.45-.14.45-.32v-1.13c-1.84.4-2.22-.88-2.22-.88-.3-.76-.73-.96-.73-.96-.6-.41.04-.4.04-.4.66.05 1.01.68 1.01.68.59 1.01 1.54.72 1.92.55.06-.43.23-.72.42-.88-1.47-.17-3.01-.73-3.01-3.27 0-.72.26-1.31.68-1.78-.07-.17-.3-.84.06-1.75 0 0 .56-.18 1.82.68a6.3 6.3 0 0 1 3.3 0c1.26-.86 1.82-.68 1.82-.68.36.91.13 1.58.06 1.75.42.47.68 1.06.68 1.78 0 2.55-1.55 3.1-3.02 3.26.24.21.45.61.45 1.24v1.84c0 .18.12.39.46.32A6.6 6.6 0 0 0 8 1.4Z"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,
