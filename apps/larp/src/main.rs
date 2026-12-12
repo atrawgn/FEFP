@@ -213,6 +213,8 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    // Before anything lays out the title's memory (d4r's CUDA bridge under Wine).
+    larp_hle::dlss::preload_d4r_bridge();
     larp_core::logging::init();
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");

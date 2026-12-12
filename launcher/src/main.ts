@@ -285,9 +285,12 @@ const NVIDIA_ONLY_FIELDS = new Set([
   'mfgUnlocker',
 ])
 
+const D4R_OPTION_LABEL = 'D4R (DLSS)'
+
 function upscalerOptions(): SegmentedOption[] {
   if (isAmdGpu()) {
-    return segmentedTitleControls.upscaler.filter(o => o.value !== 'dlss')
+    const base = segmentedTitleControls.upscaler.filter(o => o.value !== 'dlss')
+    return isLinuxHost() ? [...base, { value: 'd4r', label: D4R_OPTION_LABEL }] : base
   }
   return segmentedTitleControls.upscaler
 }
@@ -301,12 +304,9 @@ function frameGeneratorOptions(): SegmentedOption[] {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
   const fsrOnly2x = gen === 'fsr' || (gen === 'default' && isAmdGpu())
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
+  if (!fsrOnly2x) return segmentedTitleControls.frame_generation
+  const reason = 'FSR Frame Generation supports 2× only.'
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )
@@ -603,8 +603,8 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
 
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
+  // Clamp 3x/4x down to 2x when switching to FSR (2x-only).
+  if (key === 'frame_generator' && nextValue === 'fsr') {
     const fg = settingValue('frame_generation')
     if (fg === '3x' || fg === '4x') {
       values.frame_generation = '2x'
@@ -1298,6 +1298,30 @@ function renderXessBannerOnPlay(): string {
     </div>`
 }
 
+function renderD4rBannerOnPlay(): string {
+  if (!runtimesChecked || !isLinuxHost()) return ''
+  if (settingValue('upscaler') !== 'd4r') return ''
+  const missing = packages.some(pkg => pkg.id === 'd4r' && pkg.status === 'Missing')
+  if (!missing) return ''
+  const unavailable = !config.paths.larpExe
+  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
+  return `
+    <div class="mfg-inline-bar is-missing">
+      <div class="mfg-inline-info">
+        <span class="dot warn"></span>
+        <span>
+          <strong>D4R (DLSS 4 / 4.5 on AMD) Required</strong>
+          <span class="mfg-inline-sub">Downloads countervolts/d4r (~310 MB) and compiles local GPU kernels once.</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        <button type="button" class="btn sm primary" data-runtime="d4r" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
+          ${icons.download}<span>Install D4R</span>
+        </button>
+      </div>
+    </div>`
+}
+
 function renderQuickGraphicsInner(): string {
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
@@ -1334,8 +1358,8 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         t('Frame generation'),
-        !fgOff && gen === 'xess' && !isIntelGpu()
-          ? t('Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).')
+        !fgOff && gen === 'xess'
+          ? 'Intel XeSS inserts 1–3 generated frames (2×–4×) via XeFG.'
           : !fgOff && (gen === 'fsr' || (gen === 'default' && isAmdGpu()))
             ? t('AMD FSR inserts 1 generated frame (2×) on any GPU.')
             : t('Adds extra frames for smoother motion.'),
@@ -1349,6 +1373,7 @@ function renderQuickGraphicsInner(): string {
       )}
     </div>
     ${renderFsrBannerOnPlay()}
+    ${renderD4rBannerOnPlay()}
     ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
 }
@@ -1364,8 +1389,9 @@ function renderFactsBarInner(): string {
   const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || (isLinuxHost() ? 3 : 9)
+  const requiredPackages = packages.filter(p => p.id !== 'd4r' || settingValue('upscaler') === 'd4r')
+  const verifiedCount = requiredPackages.filter(p => p.status === 'Verified').length
+  const totalCount = requiredPackages.length || (isLinuxHost() ? 3 : 9)
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? t('Checking runtimes…')
@@ -2356,6 +2382,10 @@ function drawSettingsTabContent(): void {
     const visibleFields = isNvidiaGpu()
       ? upscalingTabFields
       : upscalingTabFields.filter(key => !NVIDIA_ONLY_FIELDS.has(key))
+    if (isLinuxHost() && isAmdGpu() && settingValue('upscaler') === 'd4r') {
+      const idx = visibleFields.indexOf('upscaler_mode')
+      visibleFields.splice(idx >= 0 ? idx + 1 : 2, 0, 'dlssPreset')
+    }
     host.innerHTML = `
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}

@@ -370,6 +370,46 @@ fn tail_live_log(
 }
 
 #[cfg(target_os = "linux")]
+fn stage_linux_d4r(root: &Path, proton: &Path, wanted: bool) -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let d4r_dir = crate::runtimes::d4r_dir();
+    if wanted {
+        ensure!(
+            crate::runtimes::d4r_ready(&d4r_dir),
+            "D4R is not installed yet. Install 'D4R (DLSS 4 / 4.5 on AMD)' in the Runtimes tab first."
+        );
+    }
+    let nvapi_src = proton.join("files/lib/wine/nvapi/x86_64-windows/nvapi64.dll");
+    for name in ["d4r", "d3d12.dll", "d3d12core.dll", "d4r_boot.dll", "nvapi64.dll"] {
+        let link = root.join(name);
+        let is_symlink = fs::symlink_metadata(&link)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if wanted {
+            if link.exists() && !is_symlink {
+                continue;
+            }
+            if is_symlink {
+                let _ = fs::remove_file(&link);
+            }
+            let src = if name == "nvapi64.dll" {
+                nvapi_src.clone()
+            } else {
+                d4r_dir.join(name)
+            };
+            if src.exists() {
+                symlink(&src, &link)
+                    .with_context(|| format!("Linking {} -> {}", link.display(), src.display()))?;
+            }
+        } else if is_symlink {
+            let _ = fs::remove_file(&link);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub fn find_umu_run() -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -704,23 +744,25 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         "VODKA Executable is set to the launcher itself. Select vodka.exe in Settings -> Game & Paths."
     );
     #[cfg(target_os = "linux")]
+    let linux_proton = if !paths.proton_path.as_os_str().is_empty() {
+        paths.proton_path.clone()
+    } else {
+        config::find_proton_installations()
+            .into_iter()
+            .next()
+            .map(|p| p.path)
+            .unwrap_or_else(|| {
+                if cfg!(test) {
+                    PathBuf::from("/usr/share/proton")
+                } else {
+                    PathBuf::new()
+                }
+            })
+    };
+    #[cfg(target_os = "linux")]
     let mut child = {
         use std::os::unix::process::CommandExt;
-        let proton = if !paths.proton_path.as_os_str().is_empty() {
-            paths.proton_path.clone()
-        } else {
-            config::find_proton_installations()
-                .into_iter()
-                .next()
-                .map(|p| p.path)
-                .unwrap_or_else(|| {
-                    if cfg!(test) {
-                        PathBuf::from("/usr/share/proton")
-                    } else {
-                        PathBuf::new()
-                    }
-                })
-        };
+        let proton = &linux_proton;
         ensure!(
             cfg!(test) || (!proton.as_os_str().is_empty() && proton.join("proton").is_file()),
             "No Proton installation selected or found. Install GE-Proton11-16+ and select it in Settings -> Game & Paths."
@@ -736,7 +778,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         let mut cmd = if let Some(umu) = find_umu_run() {
             let mut c = command(umu);
             c.env("GAMEID", "umu-default")
-                .env("PROTONPATH", &proton)
+                .env("PROTONPATH", proton)
                 .env("WINEPREFIX", &prefix)
                 .arg(&paths.larp_exe);
             c
@@ -925,9 +967,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
         child.env("LARP_MNK_BINDINGS", env_path(&bindings));
     }
+    let launch = &config.launch;
+    let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
     #[cfg(target_os = "linux")]
     {
         let _ = fs::create_dir_all(&data);
+        let wants_d4r = saved_settings.get("upscaler").map(String::as_str) == Some("d4r");
+        if !cfg!(test) {
+            stage_linux_d4r(root, &linux_proton, wants_d4r)?;
+        }
+        if wants_d4r {
+            let d4r = crate::runtimes::d4r_dir();
+            if d4r.is_dir() {
+                pv_paths.push(d4r);
+            }
+            let existing = std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
+            let overrides = if existing.is_empty() {
+                "nvcuda=b;nvapi64=n".to_owned()
+            } else {
+                format!("{existing};nvcuda=b;nvapi64=n")
+            };
+            child.env("WINEDLLOVERRIDES", overrides);
+        }
         pv_paths.push(data.clone());
         pv_paths.push(fsr_dir.clone());
         if xess_dir.is_dir() {
@@ -941,9 +1002,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
     }
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
-
-    let launch = &config.launch;
-    let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
     let xess_fg_mult = if saved_settings
         .get("frame_generator")
         .map(String::as_str)
@@ -1249,10 +1307,11 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
-        let first = prepare_command(&config, &root, kind)?;
-        if kind == Kind::Play {
+        if kind == Kind::Play && !changes.is_empty() {
+            config::data_dir(&config.paths.data_dir)?;
             settings::save(&config.paths.data_dir, &changes)?;
         }
+        let first = prepare_command(&config, &root, kind)?;
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
         let log = OpenOptions::new()

@@ -63,11 +63,12 @@ pub fn wanted() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
 }
 
-/// The upscalers: the title's own (TAA2), DLSS, FSR, XeSS.
+/// The upscalers: the title's own (TAA2), DLSS, FSR, XeSS, D4R (DLSS on AMD Radeon).
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
 pub const XESS: u32 = 3;
+pub const D4R: u32 = 4;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
@@ -83,8 +84,8 @@ const NOT_TAKEN: u64 = u64::MAX;
 const UPSCALER_SHIFT: u32 = 32;
 static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
 
-/// Why DLSS, FSR and XeSS, by their number less one, cannot answer in this run.
-static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
+/// Why DLSS, FSR, XeSS and D4R, by their number less one, cannot answer in this run.
+static MISSING: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
 
 /// The title's request for its frame reset (`g_frame_reset_request`, a
 /// byte), as an address; 0 where the reset is not hooked, and what is asked
@@ -104,7 +105,8 @@ const GRID: i32 = 16;
 /// Whether `upscaler` can answer in this run.
 fn ready(upscaler: u32) -> bool {
     match upscaler {
-        DLSS => NGX.get().is_some(),
+        DLSS => NGX.get().is_some_and(|ngx| ngx.core == Core::Nvidia),
+        D4R => NGX.get().is_some_and(|ngx| ngx.core == Core::D4r),
         FSR => crate::fsr::ready(),
         XESS => crate::xess::ready(),
         _ => true,
@@ -116,6 +118,7 @@ fn name(upscaler: u32) -> &'static str {
         DLSS => "DLSS",
         FSR => "FSR",
         XESS => "XeSS",
+        D4R => "D4R",
         _ => "the title's own",
     }
 }
@@ -126,11 +129,11 @@ fn upscaler_of(taken: u64) -> u32 {
 }
 
 /// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else FSR where it is, else the title's own; one asked that is
-/// not ready leaves the title's own ([`status`] says why).
+/// is ready, else D4R where it is, else FSR where it is, else the title's own;
+/// one asked that is not ready leaves the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
     match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
+        DEFAULT => [DLSS, D4R, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
         u if ready(u) => u,
         _ => OWN,
     }
@@ -150,7 +153,7 @@ pub fn render_pools_ready(width: u32, height: u32) {
 /// Limit native mode to the output presets through 1440p.
 fn native_allowed(console: Console, upscaler: u32, output: Option<(u32, u32)>) -> bool {
     console == Console::SeriesX
-        || (upscaler == DLSS
+        || (matches!(upscaler, DLSS | D4R)
             && matches!(output, Some((1280, 720 | 800) | (1664, 936) | (1680, 1050) | (1920, 1080 | 1200) | (2560, 1440))))
 }
 
@@ -191,7 +194,7 @@ fn native_fallback(taken: u64) -> bool {
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | XESS)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | XESS | D4R)).unwrap_or(DEFAULT);
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -241,7 +244,7 @@ pub fn status() -> String {
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR | XESS) && !ready(asked) {
+    if matches!(asked, DLSS | FSR | XESS | D4R) && !ready(asked) {
         let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
         said.push(format!("{} not there: {why}.", name(asked)));
     }
@@ -254,6 +257,7 @@ pub fn status() -> String {
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
             DLSS => said.push("DLSS answers.".to_owned()),
+            D4R => said.push("D4R (DLSS on Radeon) answers.".to_owned()),
             FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
             XESS => said.push(crate::xess::version().map_or("XeSS answers.".to_owned(), |v| format!("XeSS {v} answers."))),
             _ => {}
@@ -312,7 +316,7 @@ pub(crate) fn on() -> bool {
 /// use the selected scale for samplers created during startup.
 pub(crate) fn render_ratio() -> Option<f32> {
     let selected = selection();
-    if upscaler_of(selected) != DLSS {
+    if !matches!(upscaler_of(selected), DLSS | D4R) {
         return None;
     }
     let measured = RENDER_RATIO.load(Relaxed);
@@ -379,7 +383,7 @@ fn scaled_size(width: i32, height: i32, scale: f32, backend: u32) -> (i32, i32) 
     // Scaled render targets must agree with the number of full 16x16 tiles.
     // For example, 3440x1440 Balanced rounded to 1995x835 in 0.6.2 (#807).
     // Native DLAA uses the output rectangle itself, including 1080-line modes.
-    let unit = if backend == DLSS && scale == 1.0 { 1 } else { GRID };
+    let unit = if matches!(backend, DLSS | D4R) && scale == 1.0 { 1 } else { GRID };
     let side = |output: i32| {
         let lines = (f64::from(output) * f64::from(scale) / f64::from(unit)).round() as i32;
         lines.min(output / unit).max(1) * unit
@@ -416,7 +420,10 @@ const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
 /// for DLAA, Quality and Balanced.
+const PRESET_AUTO: u32 = 0;
 const PRESET_K: u32 = 11;
+const PRESET_L: u32 = 12;
+const PRESET_M: u32 = 13;
 
 /// `NVSDK_NGX_SUCCEED`.
 pub(crate) fn succeeded(result: u32) -> bool {
@@ -587,6 +594,13 @@ pub(crate) struct Ngx {
     preset: u32,
     negate_jitter: bool,
     rr_available: bool,
+    core: Core,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Core {
+    Nvidia,
+    D4r,
 }
 
 // SAFETY: function pointers into the core, and plain values.
@@ -726,14 +740,17 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
+/// The preset asked (`LARP_DLSS_PRESET`: `auto`, a letter A..O, or 0..15), else K.
 fn preset() -> u32 {
     match std::env::var("LARP_DLSS_PRESET") {
         Ok(v) => {
             let v = v.trim();
+            if v.eq_ignore_ascii_case("auto") {
+                return PRESET_AUTO;
+            }
             match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
+                Ok(n @ 0..=15) => n,
+                _ => match v.to_ascii_uppercase().as_bytes() {
                     [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
                     _ => PRESET_K,
                 },
@@ -743,11 +760,132 @@ fn preset() -> u32 {
     }
 }
 
+fn auto_preset(ratio: f32) -> u32 {
+    match ratio {
+        r if r >= 0.55 => PRESET_K,
+        r if r >= 0.4 => PRESET_M,
+        _ => PRESET_L,
+    }
+}
+
 fn preset_name(preset: u32) -> String {
     match preset {
+        PRESET_AUTO => "auto".to_owned(),
         1..=15 => char::from(b'A' + (preset - 1) as u8).to_string(),
         n => n.to_string(),
     }
+}
+
+/// The `d4r/` folder beside `vodka.exe` (contains `nvngx.dll`, `d4r.ini`, `nvcuda.dll`, `nvngx_dlss.dll`).
+fn d4r_folder() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|d| d.join("d4r")).filter(|d| d.is_dir())
+}
+
+static D4R_BRIDGE: OnceLock<String> = OnceLock::new();
+
+/// Under Wine, at startup before title memory is mapped: preload `d4r/nvcuda.dll`
+/// so Wine maps d4r's CUDA bridge before virtual address layout fills up.
+pub fn preload_d4r_bridge() {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    if !crate::host::on_wine() {
+        return;
+    }
+    let Some(bridge) = d4r_folder().map(|d| d.join("nvcuda.dll")).filter(|b| b.is_file()) else {
+        return;
+    };
+    let path = bridge.display().to_string();
+    let w = wide(&path);
+    // SAFETY: terminated absolute path.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    let said = if module.is_null() {
+        // SAFETY: no arguments.
+        format!("CUDA bridge {path} failed to preload (error {})", unsafe {
+            windows_sys::Win32::Foundation::GetLastError()
+        })
+    } else {
+        format!("CUDA bridge preloaded from {path}")
+    };
+    let _ = D4R_BRIDGE.set(said);
+}
+
+fn d4r_refused(amd: bool, nvidia_ngx: bool) -> Option<&'static str> {
+    if nvidia_ngx {
+        Some("NVIDIA's own DLSS is ready: D4R is for AMD Radeon cards")
+    } else if !amd {
+        Some("not an AMD Radeon card: D4R runs DLSS on Radeon only")
+    } else {
+        None
+    }
+}
+
+fn d4r_boot() -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    if !crate::host::on_wine() {
+        return None;
+    }
+    let boot = std::env::current_exe().ok()?.parent()?.join("d4r_boot.dll");
+    if !boot.is_file() {
+        return Some("no d4r_boot.dll beside vodka.exe: NGX sees no NVIDIA GPU".to_owned());
+    }
+    let path = boot.display().to_string();
+    let w = wide(&path);
+    // SAFETY: terminated absolute path.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        // SAFETY: no arguments.
+        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        return Some(format!("d4r_boot.dll failed to load (error {error})"));
+    }
+    let nvapi = boot.with_file_name("nvapi64.dll");
+    let w = wide(&nvapi.display().to_string());
+    // SAFETY: terminated absolute path.
+    let nvapi_loaded = nvapi.is_file()
+        && !unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) }.is_null();
+    Some(format!(
+        "NVIDIA identity for NGX by d4r_boot.dll, {}",
+        if nvapi_loaded { "NVAPI from nvapi64.dll" } else { "no nvapi64.dll beside vodka.exe" }
+    ))
+}
+
+fn set_d4r_preset(preset: u32) {
+    // SAFETY: SetEnvironmentVariableW on Windows; read by d4r's shim at feature creation.
+    unsafe { std::env::set_var("D4R_DLSS_PRESET", preset.to_string()) };
+}
+
+/// Makes D4R (DLSS 3/4/4.5 on AMD Radeon) ready on an AMD host under Wine.
+pub fn prepare_d4r() -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let _zone = larp_tracy::zone!("upscaler: prepare d4r");
+    let host = crate::host::host().ok_or("no host D3D12 device")?;
+    if let Some(why) = d4r_refused(host.is_amd(), NGX.get().is_some()) {
+        return Err(why.to_owned());
+    }
+    let folder = d4r_folder().ok_or("no d4r folder beside vodka.exe (install D4R in Runtimes or run linux/setup.sh --d4r)")?;
+    let shim = folder.join("nvngx.dll");
+    if !shim.is_file() {
+        return Err(format!("no d4r shim at {}", shim.display()));
+    }
+    let boot = d4r_boot();
+    set_d4r_preset(match preset() {
+        PRESET_AUTO => PRESET_K,
+        p => p,
+    });
+    let path = shim.display().to_string();
+    let w = wide(&path);
+    // SAFETY: terminated absolute path.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        // SAFETY: no arguments.
+        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        return Err(format!("d4r's shim {path} did not load (error {error})"));
+    }
+    let prepared = prepare_core(Core::D4r, module as usize, &path, Some(folder.display().to_string()));
+    let notes: Vec<&str> = D4R_BRIDGE.get().map(String::as_str).into_iter().chain(boot.as_deref()).collect();
+    if notes.is_empty() {
+        return prepared;
+    }
+    let notes = notes.join("; ");
+    prepared.map(|line| format!("{line}; {notes}")).map_err(|why| format!("{why}; {notes}"))
 }
 
 /// NGX searches the executable and the optional model directory. An
@@ -770,8 +908,14 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
 pub fn prepare() -> Result<String, String> {
     let _zone = larp_tracy::zone!("upscaler: prepare");
     crate::streamline::load_dlss_int8();
-    let host = crate::host::host().ok_or("no host D3D12 device")?;
+    crate::host::host().ok_or("no host D3D12 device")?;
     let (module, core) = load_core()?;
+    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    prepare_core(Core::Nvidia, module, &core, model)
+}
+
+fn prepare_core(kind: Core, module: usize, core: &str, model: Option<String>) -> Result<String, String> {
+    let host = crate::host::host().ok_or("no host D3D12 device")?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
     let allocate = export(module, c"NVSDK_NGX_D3D12_AllocateParameters")?;
@@ -800,22 +944,23 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder (plus any Reflex 2 latewarp folder), searched after the program's own.
-    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     let mut search_dirs: Vec<String> = Vec::new();
     if let Some(ref p) = model {
         search_dirs.push(p.clone());
     }
-    for extra in [
-        std::env::var("LARP_LATEWARP_PATH").ok(),
-        std::env::var("LARP_STREAMLINE_DIR").ok(),
-        crate::framewarp::latewarp_search_dir(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let t = extra.trim();
-        if !t.is_empty() && !search_dirs.iter().any(|d| d.eq_ignore_ascii_case(t)) {
-            search_dirs.push(t.to_owned());
+    if kind == Core::Nvidia {
+        for extra in [
+            std::env::var("LARP_LATEWARP_PATH").ok(),
+            std::env::var("LARP_STREAMLINE_DIR").ok(),
+            crate::framewarp::latewarp_search_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let t = extra.trim();
+            if !t.is_empty() && !search_dirs.iter().any(|d| d.eq_ignore_ascii_case(t)) {
+                search_dirs.push(t.to_owned());
+            }
         }
     }
     // Kept for the run: NGX may look in these folders after init returns.
@@ -891,7 +1036,8 @@ pub fn prepare() -> Result<String, String> {
         layout,
         preset,
         negate_jitter,
-        rr_available,
+        rr_available: kind == Core::Nvidia && rr_available,
+        core: kind,
     });
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
@@ -1087,7 +1233,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         return FFX_UNKNOWN_DESCTYPE;
     }
     let upscaler = match upscaler_of(taken()) {
-        OWN => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
+        OWN => [DLSS, D4R, FSR].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
         u => u,
     };
     let (fsr, xess, code) = match upscaler {
@@ -1327,6 +1473,13 @@ fn make_feature(
             crate::rr::preset(),
         )
     } else {
+        let ratio = render[0] as f32 / output[0].max(1) as f32;
+        let resolved = if ngx.preset == PRESET_AUTO { auto_preset(ratio) } else { ngx.preset };
+        if ngx.core == Core::D4r {
+            // d4r reads D4R_DLSS_PRESET at feature creation; setting it overrides
+            // d4r.ini's default Model = K so DLSS 4.5 (M/L) or E/K runs as requested.
+            set_d4r_preset(resolved);
+        }
         (
             NGX_FEATURE_SUPER_SAMPLING,
             [
@@ -1337,7 +1490,7 @@ fn make_feature(
                 c"DLSS.Hint.Render.Preset.UltraPerformance",
                 c"DLSS.Hint.Render.Preset.UltraQuality",
             ],
-            ngx.preset,
+            resolved,
         )
     };
     for hint in hints {
@@ -2102,5 +2255,16 @@ mod tests {
                 assert_eq!(perf_quality(width as f32 / output as f32), expected, "{output} at {scale}");
             }
         }
+    }
+
+    #[test]
+    fn d4r_is_prepared_on_amd_only_and_auto_preset_matches_scale() {
+        assert_eq!(super::d4r_refused(true, false), None);
+        assert!(super::d4r_refused(false, false).is_some());
+        assert!(super::d4r_refused(true, true).is_some());
+        assert_eq!(super::auto_preset(1.0), super::PRESET_K);
+        assert_eq!(super::auto_preset(2.0 / 3.0), super::PRESET_K);
+        assert_eq!(super::auto_preset(0.5), super::PRESET_M);
+        assert_eq!(super::auto_preset(1.0 / 3.0), super::PRESET_L);
     }
 }

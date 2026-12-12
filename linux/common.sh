@@ -131,6 +131,7 @@ vodka_load_config() {
   export LARP_LINUX_CACHE
   export LARP_LINUX_DLSS_DIR="${LARP_LINUX_DLSS_DIR:-$LARP_LINUX_DATA/dlss}"
   export LARP_LINUX_FSR_DIR="${LARP_LINUX_FSR_DIR:-$LARP_LINUX_DATA/fsr}"
+  export LARP_LINUX_D4R_DIR="${LARP_LINUX_D4R_DIR:-$LARP_LINUX_DATA/d4r}"
   export LARP_LINUX_LOG="${LARP_LINUX_LOG:-$LARP_LINUX_DATA/play.log}"
 }
 
@@ -457,4 +458,83 @@ vodka_inhibit_idle_stop() {
     kill "$VODKA_IDLE_HOLDER_PID" 2>/dev/null || true
     VODKA_IDLE_HOLDER_PID=""
   fi
+}
+
+# Succeeds when an AMD RX 9000 (RDNA 4 / FP8 WMMA) card is present.
+vodka_has_rdna4() {
+  local dev vendor id
+  for dev in "${LARP_DRM_SYSFS:-/sys/class/drm}"/card*/device; do
+    [[ -r "$dev/vendor" && -r "$dev/device" ]] || continue
+    vendor="$(<"$dev/vendor")"
+    id="$(<"$dev/device")"
+    [[ "${vendor,,}" == "0x1002" ]] || continue
+    if (( id >= 0x7550 && id <= 0x759f )); then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Checks whether the D4R (DLSS on AMD Radeon) runtime in $1 is complete.
+vodka_d4r_ready() {
+  local dir="$1" file
+  local -a missing=()
+  [[ -d "$dir" ]] || return 1
+  for file in d3d12.dll d3d12core.dll d4r/nvngx.dll d4r/d4r.ini d4r/nvngx_dlss.dll; do
+    [[ -e "$dir/$file" ]] || missing+=("$file")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    printf 'warning: D4R: %s is incomplete (missing: %s); run linux/setup.sh --d4r.\n' \
+      "$dir" "${missing[*]}" >&2
+    return 1
+  fi
+}
+
+# Symlinks D4R runtime beside vodka.exe ($1) when $3 == 1; removes those symlinks otherwise.
+vodka_stage_d4r() {
+  local bin_dir="$1" d4r_dir="$2" wanted="$3" proton="${4:-}" name link source
+  for name in d4r d3d12.dll d3d12core.dll d4r_boot.dll nvapi64.dll; do
+    link="$bin_dir/$name"
+    source="$d4r_dir/$name"
+    [[ "$name" != nvapi64.dll ]] || source="$proton/files/lib/wine/nvapi/x86_64-windows/nvapi64.dll"
+    if [[ "$wanted" == "1" ]]; then
+      if [[ -e "$link" && ! -L "$link" ]]; then
+        printf 'warning: D4R: %s is a regular file (not a link); leaving untouched.\n' "$link" >&2
+        continue
+      fi
+      if [[ ! -e "$source" ]]; then
+        printf 'warning: D4R: missing %s; D4R may not start.\n' "$source" >&2
+        rm -f "$link"
+        continue
+      fi
+      ln -sfn "$source" "$link"
+    elif [[ -L "$link" ]]; then
+      rm -f "$link"
+    fi
+  done
+}
+
+# Sets key $3 in section [$2] of INI file $1 to value $4.
+vodka_ini_set() {
+  local file="$1" tmp
+  tmp="$(mktemp "$file.XXXXXX")"
+  awk -v section="$2" -v key="$3" -v value="$4" '
+    function header(line) { return line ~ /^[[:space:]]*\[/ }
+    function named(line,   n) {
+      n = line; sub(/^[[:space:]]*;?[[:space:]]*/, "", n)
+      if (index(n, "=") == 0) return 0
+      n = substr(n, 1, index(n, "=") - 1); gsub(/[[:space:]]+$/, "", n)
+      return tolower(n) == tolower(key)
+    }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (header(line)) {
+        if (in_section && !done) { print key " = " value; done = 1 }
+        in_section = (tolower(line) ~ "^[[:space:]]*\\[" tolower(section) "\\]")
+      } else if (in_section && !done && named(line) && line !~ /^[[:space:]]*;[^=]*[[:space:]][^=]*=/) {
+        print key " = " value; done = 1; next
+      }
+      print
+    }
+    END { if (in_section && !done) print key " = " value }' "$file" > "$tmp" && mv "$tmp" "$file"
 }

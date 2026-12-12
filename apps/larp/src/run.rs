@@ -395,6 +395,9 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", larp_hle::fsr::prepare()),
         (dlss::XESS, "XeSS", larp_hle::xess::prepare()),
+        // Last: d4r's shim loads d4r_boot.dll (NVIDIA identity for NGX) only
+        // after AMD's FSR and XeSS runtimes see the real AMD GPU identity.
+        (dlss::D4R, "D4R", dlss::prepare_d4r()),
     ] {
         match prepared {
             Ok(line) => {
@@ -409,7 +412,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);
-        not_used("none of DLSS, FSR and XeSS is there");
+        not_used("none of DLSS, D4R, FSR and XeSS is there");
         return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not

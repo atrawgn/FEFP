@@ -161,7 +161,16 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
   fi
 fi
 
-PV_RW="$(vodka_collect_pv_paths "$REPO_ROOT" "$GAME_DIR" "$LARP_LINUX_DATA" "$LARP_LINUX_CACHE" "$WINEPREFIX")"
+D4R_STAGED=0
+if [[ "$GPU_VENDOR" == "amd" && "${LARP_UPSCALER:-}" == "d4r" ]] && vodka_d4r_ready "$LARP_LINUX_D4R_DIR"; then
+  D4R_STAGED=1
+fi
+vodka_stage_d4r "$(dirname "$VODKA_EXE")" "$LARP_LINUX_D4R_DIR" "$D4R_STAGED" "$PROTON_DIR"
+if [[ "$D4R_STAGED" -eq 1 ]]; then
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}nvcuda=b;nvapi64=n"
+fi
+
+PV_RW="$(vodka_collect_pv_paths "$REPO_ROOT" "$GAME_DIR" "$LARP_LINUX_DATA" "$LARP_LINUX_CACHE" "$WINEPREFIX" "$LARP_LINUX_D4R_DIR")"
 if [[ -n "$PV_RW" ]]; then
   export PRESSURE_VESSEL_FILESYSTEMS_RW="$PV_RW"
 fi

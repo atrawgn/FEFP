@@ -422,7 +422,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Upscaler",
         about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("d4r", 4.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },

@@ -463,7 +463,7 @@ fn status(root: &Path, package: &Package) -> Status {
 }
 
 pub fn list(root: Option<&Path>) -> Vec<Status> {
-    PACKAGES
+    let mut items: Vec<Status> = PACKAGES
         .iter()
         .filter(|package| package_applicable(package))
         .map(|package| {
@@ -481,7 +481,12 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                 }
             }
         })
-        .collect()
+        .collect();
+    #[cfg(target_os = "linux")]
+    if is_linux_amd() {
+        items.push(d4r_status());
+    }
+    items
 }
 
 fn download(
@@ -661,6 +666,278 @@ fn install_one(
     commit(&dir, staged)
 }
 
+#[cfg(target_os = "linux")]
+const D4R_ZIP_URL: &str =
+    "https://github.com/countervolts/d4r-nightly/releases/download/linux.11.30/d4r-nightly.20261130.zip";
+#[cfg(target_os = "linux")]
+const D4R_ZIP_SHA256: &str = "5cf2b5a00e276122f88b5dfc725932b82edf1516039ed1318fc6376a539ad5bb";
+#[cfg(target_os = "linux")]
+const D4R_REQUIRED: &[&str] = &[
+    "d3d12.dll",
+    "d3d12core.dll",
+    "d4r/nvngx.dll",
+    "d4r/d4r.ini",
+    "d4r/nvngx_dlss.dll",
+];
+#[cfg(target_os = "linux")]
+const D4R_DETAIL: &str =
+    "DLSS 3/4/4.5 upscaling on AMD Radeon via countervolts/d4r (~310 MB download + local GPU kernel build).";
+
+#[cfg(target_os = "linux")]
+pub fn is_linux_amd() -> bool {
+    crate::hardware::detect_linux_gpus()
+        .first()
+        .is_some_and(|g| g.vendor == 0x1002)
+}
+
+#[cfg(target_os = "linux")]
+pub fn d4r_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("LARP_LINUX_D4R_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".local/share")
+        });
+    data.join("vodka").join("d4r")
+}
+
+#[cfg(target_os = "linux")]
+pub fn d4r_ready(dir: &Path) -> bool {
+    D4R_REQUIRED.iter().all(|rel| dir.join(rel).is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn d4r_status() -> Status {
+    let dir = d4r_dir();
+    let missing: Vec<&'static str> = D4R_REQUIRED
+        .iter()
+        .copied()
+        .filter(|rel| !dir.join(rel).is_file())
+        .collect();
+    Status {
+        id: "d4r",
+        title: "D4R (DLSS 4 / 4.5 on AMD)",
+        detail: D4R_DETAIL,
+        folder: "d4r",
+        status: if missing.is_empty() {
+            State::Verified
+        } else {
+            State::Missing
+        },
+        missing,
+        mismatched: Vec::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn emit_d4r_progress(app: &AppHandle, message: &str, bytes: u64, total: Option<u64>) {
+    let _ = app.emit(
+        "runtime-progress",
+        Progress {
+            id: "d4r",
+            message,
+            bytes,
+            total,
+        },
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn linux_has_rdna4() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let dev = entry.path().join("device");
+        let Ok(vendor) = fs::read_to_string(dev.join("vendor")) else {
+            continue;
+        };
+        if !vendor.trim().eq_ignore_ascii_case("0x1002") {
+            continue;
+        }
+        let Ok(id_str) = fs::read_to_string(dev.join("device")) else {
+            continue;
+        };
+        let hex = id_str.trim().trim_start_matches("0x").trim_start_matches("0X");
+        if let Ok(id) = u32::from_str_radix(hex, 16)
+            && (0x7550..=0x759f).contains(&id)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn set_ini_key(path: &Path, section: &str, key: &str, value: &str) -> Result<()> {
+    let content = fs::read_to_string(path)?;
+    let mut out = String::with_capacity(content.len() + 64);
+    let mut in_section = false;
+    let mut done = false;
+    let section_hdr = format!("[{}]", section.to_ascii_lowercase());
+    for raw in content.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_section && !done {
+                out.push_str(&format!("{key} = {value}\n"));
+                done = true;
+            }
+            in_section = trimmed.to_ascii_lowercase().starts_with(&section_hdr);
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_section && !done {
+            let uncommented = trimmed.trim_start_matches(';').trim_start();
+            if let Some((lhs, _)) = uncommented.split_once('=')
+                && lhs.trim().eq_ignore_ascii_case(key)
+                && !trimmed.starts_with("; ")
+            {
+                out.push_str(&format!("{key} = {value}\n"));
+                done = true;
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_section && !done {
+        out.push_str(&format!("{key} = {value}\n"));
+    }
+    fs::write(path, out)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = d4r_dir();
+    if d4r_ready(&dir) {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".cache")
+        })
+        .join("vodka");
+    fs::create_dir_all(&cache)?;
+    let zip_path = cache.join("d4r-nightly.20261130.zip");
+
+    let cached_ok = File::open(&zip_path)
+        .ok()
+        .and_then(|f| hash(f).ok())
+        .is_some_and(|h| h.eq_ignore_ascii_case(D4R_ZIP_SHA256));
+
+    if !cached_ok {
+        emit_d4r_progress(app, "Downloading d4r nightly (~310 MB)…", 0, None);
+        let mut response = client
+            .get(D4R_ZIP_URL)
+            .send()
+            .context("Downloading d4r nightly")?
+            .error_for_status()
+            .context("Downloading d4r nightly")?;
+        let total = response.content_length();
+        let mut temp = NamedTempFile::new_in(&cache)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 128 * 1024];
+        let mut bytes = 0u64;
+        let mut last = Instant::now();
+        loop {
+            let n = response.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            ensure!(bytes <= MAX_DOWNLOAD, "d4r archive exceeds size limit");
+            hasher.update(&buf[..n]);
+            temp.write_all(&buf[..n])?;
+            if last.elapsed() >= Duration::from_millis(120) {
+                emit_d4r_progress(app, "Downloading d4r nightly (~310 MB)…", bytes, total);
+                last = Instant::now();
+            }
+        }
+        temp.flush()?;
+        emit_d4r_progress(app, "Verifying d4r SHA-256…", bytes, total);
+        let actual = format!("{:x}", hasher.finalize());
+        verify(&actual, D4R_ZIP_SHA256, "d4r-nightly.20261130.zip")?;
+        temp.persist(&zip_path)
+            .map_err(|e| anyhow::anyhow!("Saving {}: {}", zip_path.display(), e.error))?;
+    }
+
+    if !dir.join("install.sh").is_file() {
+        emit_d4r_progress(app, "Unpacking d4r archive…", 0, None);
+        let file = File::open(&zip_path)?;
+        let mut archive = ZipArchive::new(file).context("Opening d4r ZIP archive")?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let Some(enclosed) = entry.enclosed_name() else {
+                continue;
+            };
+            let dest = dir.join(enclosed);
+            if entry.is_dir() {
+                fs::create_dir_all(&dest)?;
+            } else {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut out = File::create(&dest)?;
+                std::io::copy(&mut entry, &mut out)?;
+                if let Some(mode) = entry.unix_mode() {
+                    let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(mode & 0o777));
+                }
+            }
+        }
+    }
+
+    emit_d4r_progress(
+        app,
+        "Running d4r installer (fetches NVIDIA DLSS & builds GPU kernels — takes a few minutes)…",
+        0,
+        None,
+    );
+    let output = crate::process::command("bash")
+        .arg("install.sh")
+        .arg("--yes")
+        .current_dir(&dir)
+        .output()
+        .context("Running d4r install.sh")?;
+    if !output.status.success() && !d4r_ready(&dir) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+        bail!("d4r installer failed ({}): {}", output.status, tail);
+    }
+
+    let ini = dir.join("d4r/d4r.ini");
+    if ini.is_file() {
+        let _ = set_ini_key(&ini, "DLSS", "Model", "game");
+        let _ = set_ini_key(&ini, "Engine", "Enabled", if linux_has_rdna4() { "false" } else { "auto" });
+        let _ = set_ini_key(&ini, "Kernels", "NativeKernels", "on");
+        let _ = set_ini_key(&ini, "Kernels", "NativeFp8", "on");
+        let _ = set_ini_key(&ini, "Kernels", "Fp8Wmma", "true");
+    }
+
+    ensure!(
+        d4r_ready(&dir),
+        "d4r installation finished but required files are still missing in {}",
+        dir.display()
+    );
+    Ok(())
+}
+
 pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
     let client = Client::builder()
         .https_only(true)
@@ -669,6 +946,10 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
         .user_agent("LARP Launcher/0.1")
         .build()?;
     if let Some(id) = id {
+        #[cfg(target_os = "linux")]
+        if id == "d4r" {
+            return install_d4r(app, &client);
+        }
         let package = lookup(id)?;
         let current = status(root, package);
         if current.status != State::Verified {

@@ -57,6 +57,8 @@ Data and caches are stored in `~/.local/share/vodka` and `~/.cache/vodka` (optio
 - **AMD RADV Fixes & RDNA 4 Tuning:**
   - Fixed open-mouth / facial deformation glitch on RADV (`0aa7934094794dbf` compute shader + globally coherent UAV views + partial-wave FP16 `half_sum`).
   - Native **FSR 4.1.1** upscaling (`PROTON_FSR4_UPGRADE=1`) + **FSR 2× Frame Generation** with closed-loop frame pacing.
+  - **D4R (DLSS 3 / 4 / 4.5 on AMD Radeon):** Optional one-click install in **Runtimes** (or `./linux/setup.sh --d4r`) to run NVIDIA DLSS presets (`K`, `M`, `L`, `E`) on RX 6000/7000/9000 via `countervolts/d4r`.
+  - **XeSS Frame Generation 2×–4×:** Unlocked 3×/4× Multi-Frame Generation (`LARP_XEFG_UNLOCK_MFG=1`, default on) for Intel XeSS SDK 3.x on AMD GPUs.
   - Full **Series X** profile and **Full** texture quality preserved on 12–16 GB+ AMD GPUs, Wave32 tuning, Wayland/XWayland mouse fix, and Proton/Wine stability guards.
 - **Upstream VODKA v0.6.3 Sync:**
   - Responsive first-menu input during startup shader compilation, warm pipeline manifest, GPU BC texture detiling, smoother camera zoom & reduced aiming stalls, nightclub lighting & smoke fixes.
@@ -83,4 +85,5 @@ Licensed under **GPL-3.0-or-later** — see [LICENSE](LICENSE).
 
 - **VODKA** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) — upstream base by **skuza** and contributors
 - **Mhyster** — original Linux / AMD Radeon port and RADV / FSR 4 fixes
+- **D4R & XeFG 3×/4× MFG** — [countervolts/d4r](https://github.com/countervolts/d4r) (DLSS on Radeon), [Schockgeber/freaky-larp-d4r](https://github.com/Schockgeber/freaky-larp-d4r), **freaky-larp**, and [zValiant/vodka-linux-amd-zen3](https://github.com/zValiant/vodka-linux-amd-zen3)
 - **Upstream & community projects:** [VIctory](https://github.com/Marvisak/VIctory), [XCL](https://github.com/ivall/xcl), [Darner](https://git.gtahub.st/TrustNo1/Darner), [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6), [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp), [larpcity/larp](https://github.com/larpcity/larp), [recompdev/Tequila](https://github.com/recompdev/tequila), [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide), [OceanDrive](https://oceanport.site/SpaYco/OceanDrive), GIMZZY, DropItLikeItsHot, MiniXS, and Boxon
