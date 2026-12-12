@@ -54,12 +54,16 @@ cd new-larp
 ./linux/run.sh --execute "/path/to/Grand Theft Auto VI/game/game_scarlett_master.exe"
 ```
 
-### Packaging a GitHub Release
+### Publishing a GitHub Release
+
+Bump `version` in `launcher/src-tauri/Cargo.toml`, then push a matching `v*` tag (or run **Actions → Release Linux/AMD** manually):
 
 ```bash
-./linux/package-release.sh
+git tag v0.6.4
+git push origin v0.6.4
 ```
-This builds `vodka.exe`, compiled replacement shaders, and `vodka-launcher`, then writes `dist/vodka-linux-amd.zip` and `dist/SHA256SUMS.txt` ready to upload to a GitHub Release tagged `v<version>`.
+
+GitHub Actions automatically builds `vodka.exe`, replacement shaders, and `vodka-launcher`, then publishes `vodka-linux-amd.zip` and `SHA256SUMS.txt` to the release. To package locally instead, run `./linux/package-release.sh`.
 
 ## Highlights
 
