@@ -38,6 +38,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -d "$HOME/.cargo/bin" && ":$PATH:" != *":$HOME/.cargo/bin:"* ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
 missing_tools=()
 for cmd in cargo-xwin clang-cl lld-link; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
