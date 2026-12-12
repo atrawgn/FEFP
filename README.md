@@ -1,6 +1,6 @@
 # VODKA (Linux + AMD Radeon Edition)
 
-> **Linux + AMD Radeon (RDNA 2/3/4 · Mesa RADV · GE-Proton) Fork** — Synced with upstream **[skuza-oss/vodka](https://github.com/skuza-oss/vodka) v0.6.2**. Includes a native Linux GTK3/WebKit2GTK launcher, FSR 4.1.1 + FSR 2× Frame Gen, RDNA 4 / RX 9070 XT tuning, the RADV open-mouth / facial animation fix (`0aa7934094794dbf` + `LARP_COHERENT_VIEWS=1` + partial-wave FP16 `half_sum`), and all v0.6.0–v0.6.2 texture streaming, GPU detiling, aiming stutter, localization, and stability improvements.
+> **Linux + AMD Radeon (RDNA 2/3/4 · Mesa RADV · GE-Proton) Fork** — Synced with upstream **[skuza-oss/vodka](https://github.com/skuza-oss/vodka) v0.6.3**. Includes a native Linux GTK3/WebKit2GTK launcher, FSR 4.1.1 + FSR 2× Frame Gen, RDNA 4 / RX 9070 XT tuning, the RADV open-mouth / facial animation fix (`0aa7934094794dbf` + `LARP_COHERENT_VIEWS=1` + partial-wave FP16 `half_sum`), and all v0.6.0–v0.6.3 texture streaming, GPU detiling, aiming stutter, responsive startup menu input, localization, and stability improvements.
 >
 > **See [`README-LINUX-AMD.md`](README-LINUX-AMD.md)** for Linux + AMD installation and quick-start instructions.
 
@@ -76,7 +76,7 @@ Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 
 
 For Series S DLAA, select an output resolution up to 2560×1440, then choose DLSS and Native / DLAA. Auto works if it selects DLSS. Native mode is experimental on Series S and falls back to Quality if the memory checks fail.
 
-On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×540 for Performance. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
+On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×544 for Performance. Scaled modes round to whole 16-pixel tiles to keep reflection buffers aligned. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 

@@ -1,6 +1,6 @@
-# VODKA v0.6.2 — Linux + AMD Radeon Edition (RDNA 4 / Mesa RADV)
+# VODKA v0.6.3 — Linux + AMD Radeon Edition (RDNA 4 / Mesa RADV)
 
-Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss/vodka) (synced with **v0.6.2**), built and verified for **AMD Radeon RX 9070 XT (RDNA 4 / GFX1201, 16 GB VRAM)** and RDNA 2/3/4 GPUs running **Mesa RADV + GE-Proton11-16+ + `umu-run`**.
+Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss/vodka) (synced with **v0.6.3**), built and verified for **AMD Radeon RX 9070 XT (RDNA 4 / GFX1201, 16 GB VRAM)** and RDNA 2/3/4 GPUs running **Mesa RADV + GE-Proton11-16+ + `umu-run`**.
 
 **This repository and its release archive contain no game files, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title and install verified runtimes (`SDL3` and `AMD FidelityFX FSR`) directly inside the launcher's **Runtimes** tab.
 
@@ -11,7 +11,8 @@ Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss
   - Added dedicated SM 6.6 replacement shader [`0aa7934094794dbf.compute.hlsl`](shaders/replace/0aa7934094794dbf.compute.hlsl) (`CS_FormulaOperation`) caching the binary16 facial workspace in `groupshared` memory with uniform per-operation barriers (ported from `larpcity/larp@ac461f8`).
   - Added `LARP_COHERENT_VIEWS=1` (default ON) marking UAV heap handles globally coherent + `written_too` guard in barriered read/write compute shaders, fixing AMD RDNA WGP cross-CU L0 cache staleness (`#1119`).
   - Added partial-wave 16-bit float `half_sum()` lowering on 64-lane AMD waves + Wave64→Wave32 translation fallback.
-- **Synced with Upstream VODKA v0.6.2 (including v0.6.0 & v0.6.1)**:
+- **Synced with Upstream VODKA v0.6.3 (including v0.6.0–v0.6.2)**:
+  - **Responsive first-menu input during startup compilation** (#756, #781) while keeping render-phase loading barriers before gameplay, plus **16-pixel tile alignment** for scaled reflection buffers (#807).
   - **Smoother camera zoom & reduced aiming stalls**: decoded zlib working-set cache (`dstorage/inflate_cache`), improved texture streaming, and non-blocking rendering threads.
   - **GPU BC texture detiling (`LARP_GPU_DETILE`)**, VRAM-pressure texture heap compaction, alias-pool memory sharing, DXIL shedding after warmup, and RT/shoreline visual fixes.
   - **Nightclub lighting fix** (v0.6.1 retired `6697dff15287e544.compute`) and **blocking-dispatch / prior-draw PSO preloading** before opening cutscenes.
@@ -34,11 +35,11 @@ Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss
 
 ### Option A — Prebuilt Release Tarball (Fastest)
 
-1. Download `vodka-v0.6.2-linux-amd.tar.gz` from the **Releases** page.
+1. Download `vodka-v0.6.3-linux-amd.tar.gz` from the **Releases** page.
 2. Extract and run the installer:
    ```bash
-   tar -xzf vodka-v0.6.2-linux-amd.tar.gz
-   cd vodka-v0.6.2-linux-amd
+   tar -xzf vodka-v0.6.3-linux-amd.tar.gz
+   cd vodka-v0.6.3-linux-amd
    ./linux/install.sh
    ```
 3. Open your desktop app finder and launch **`GTA VI - Vodka - Linux`**.
