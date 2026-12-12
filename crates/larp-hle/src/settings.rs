@@ -196,6 +196,19 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" if s.target == Target::Upscaler => Some(4.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        Target::DlssPreset => {
+            let t = text.trim();
+            if t.eq_ignore_ascii_case("auto") {
+                Some(0.0)
+            } else if let Ok(n @ 0..=15) = t.parse::<u32>() {
+                Some(f64::from(n))
+            } else {
+                match t.to_ascii_uppercase().as_bytes() {
+                    [c @ b'A'..=b'O'] => Some(f64::from(u32::from(c - b'A') + 1)),
+                    _ => None,
+                }
+            }
+        }
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
@@ -272,6 +285,7 @@ fn ours(target: Target, value: Option<f64>) {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
+        Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
@@ -308,6 +322,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameWarp => larp_gpu::framewarp::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
+        Target::DlssPreset => larp_gpu::dlss::preset_status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
@@ -637,6 +652,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Reflex
             | Target::FrameWarp
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -673,6 +689,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Reflex
             | Target::FrameWarp
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction

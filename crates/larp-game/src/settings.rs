@@ -39,6 +39,8 @@ pub enum Target {
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
+    /// DLSS / D4R model preset (`larp_gpu::dlss`): 0 auto, 1..=15 for A..=O.
+    DlssPreset,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -86,6 +88,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::DlssPreset => Some("K"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
@@ -112,6 +115,7 @@ impl Target {
             | Target::Reflex
             | Target::FrameWarp
             | Target::Upscaler
+            | Target::DlssPreset
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
@@ -442,6 +446,27 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("LARP_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS model preset",
+        about: "DLSS / D4R model preset: K (DLSS 4), M/L (DLSS 4.5), E (DLSS 3), or auto (K/M/L by scale). Switches live.",
+        target: Target::DlssPreset,
+        choices: &[
+            c("auto", 0.0),
+            c("K", 11.0),
+            c("M", 13.0),
+            c("L", 12.0),
+            c("J", 10.0),
+            c("E", 5.0),
+            c("D", 4.0),
+            c("C", 3.0),
+            c("B", 2.0),
+            c("A", 1.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_DLSS_PRESET"),
     },
     Setting {
         key: "upscaler_sharpening",

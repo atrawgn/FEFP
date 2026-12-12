@@ -2203,6 +2203,71 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
   color: var(--fg-muted);
 }
 
+.runtime-console-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.runtime-console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.runtime-console-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.runtime-console-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+
+.runtime-console-body {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.runtime-log-line {
+  display: flex;
+  gap: 8px;
+  word-break: break-word;
+}
+
+.runtime-log-ts {
+  color: var(--fg-subtle);
+  flex: none;
+}
+
+.runtime-log-pkg {
+  color: var(--accent);
+  flex: none;
+}
+
+.runtime-log-msg {
+  color: var(--fg-muted);
+}
+
 /* ============================================================================
  * CONSOLE VIEW
  * ============================================================================ */

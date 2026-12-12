@@ -353,6 +353,20 @@ struct Progress<'a> {
     total: Option<u64>,
 }
 
+#[derive(Clone, Serialize)]
+struct RuntimeLog<'a> {
+    id: &'a str,
+    text: &'a str,
+}
+
+fn log_line(app: &AppHandle, id: &str, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let _ = app.emit("runtime-log", RuntimeLog { id, text: trimmed });
+}
+
 fn progress(app: &AppHandle, package: &Package, message: &str, bytes: u64, total: Option<u64>) {
     let _ = app.emit(
         "runtime-progress",
@@ -601,6 +615,7 @@ fn install_one(
 ) -> Result<()> {
     let dir = root.join(package.folder);
     fs::create_dir_all(&dir)?;
+    log_line(app, package.id, &format!("Installing {}...", package.title));
     if package.id == "fsr" {
         // Prefer local verified AMD-signed FSR 4.1.1 / SDK 2.4.0 DLLs when already on disk.
         let mut local_staged = Vec::new();
@@ -614,6 +629,7 @@ fn install_one(
                 && let Ok(file) = File::open(&src)
                 && let Ok(staged_file) = stage(file, &dir, member)
             {
+                log_line(app, package.id, &format!("Verified local {}", src.display()));
                 local_staged.push((member, staged_file));
             }
         }
@@ -628,11 +644,14 @@ fn install_one(
             && !local_staged.is_empty()
         {
             progress(app, package, "Installing local verified FSR files", 0, None);
-            return commit(&dir, local_staged);
+            commit(&dir, local_staged)?;
+            log_line(app, package.id, &format!("Installed {} from local verified cache.", package.title));
+            return Ok(());
         }
     }
     let staged = match package.source {
         Source::Archive { url, pin } => {
+            log_line(app, package.id, &format!("Downloading {url}"));
             let file = download(
                 app,
                 client,
@@ -641,6 +660,7 @@ fn install_one(
                 url,
                 "Downloading official archive",
             )?;
+            log_line(app, package.id, "Verifying archive SHA-256 and extracting files...");
             progress(app, package, "Verifying archive files", 0, None);
             extract(file, &dir, package.members, pin)?
         }
@@ -649,6 +669,7 @@ fn install_one(
             for member in package.members.iter().filter(|member| {
                 current.missing.contains(&member.name) || current.mismatched.contains(&member.name)
             }) {
+                log_line(app, package.id, &format!("Downloading {}...", member.name));
                 let file = download(
                     app,
                     client,
@@ -657,13 +678,17 @@ fn install_one(
                     &format!("{base}/{}", member.name),
                     member.name,
                 )?;
-                staged.push((member, stage(file, &dir, member)?));
+                let staged_file = stage(file, &dir, member)?;
+                log_line(app, package.id, &format!("SHA-256 verified: {}", member.name));
+                staged.push((member, staged_file));
             }
             staged
         }
     };
     progress(app, package, "Installing verified files", 0, None);
-    commit(&dir, staged)
+    commit(&dir, staged)?;
+    log_line(app, package.id, &format!("Installed {}.", package.title));
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -681,7 +706,7 @@ const D4R_REQUIRED: &[&str] = &[
 ];
 #[cfg(target_os = "linux")]
 const D4R_DETAIL: &str =
-    "DLSS 3/4/4.5 upscaling on AMD Radeon via countervolts/d4r (~310 MB download + local GPU kernel build).";
+    "DLSS 3/4/4.5 upscaling & Frame Generation on AMD Radeon via countervolts/d4r (~310 MB download + local GPU kernel build).";
 
 #[cfg(target_os = "linux")]
 pub fn is_linux_amd() -> bool {
@@ -749,7 +774,7 @@ fn emit_d4r_progress(app: &AppHandle, message: &str, bytes: u64, total: Option<u
 }
 
 #[cfg(target_os = "linux")]
-fn linux_has_rdna4() -> bool {
+pub fn linux_has_rdna4() -> bool {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
         return false;
     };
@@ -816,13 +841,118 @@ fn set_ini_key(path: &Path, section: &str, key: &str, value: &str) -> Result<()>
 }
 
 #[cfg(target_os = "linux")]
+fn read_ini_key(path: &Path, section: &str, key: &str) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let mut in_section = false;
+    let section_hdr = format!("[{}]", section.to_ascii_lowercase());
+    for raw in content.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed.to_ascii_lowercase().starts_with(&section_hdr);
+            continue;
+        }
+        if in_section
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+            && let Some((lhs, rhs)) = trimmed.split_once('=')
+            && lhs.trim().eq_ignore_ascii_case(key)
+        {
+            let val = rhs.split([';', '#']).next().unwrap_or("").trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the translated DLSS-G (`nvxrt`) kernel cache directory for D4R, if ready.
+#[cfg(target_os = "linux")]
+pub fn d4r_dlssg_cache_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.join("d4r/fg/dlssg/nvngx.dll_dlssg_host.dll").is_file()
+        || !dir.join("d4r/fg/dlssg/dlssg_host.ini").is_file()
+        || !dir.join("d4r/fg/dlssg/layer/nvxrt_layer.json").is_file()
+    {
+        return None;
+    }
+    let from_ini = read_ini_key(&dir.join("d4r/d4r.ini"), "FrameGeneration", "KernelCache")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    if from_ini.is_some() {
+        return from_ini;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let primary = if linux_has_rdna4() { "nvxrt" } else { "nvxrt-gfx11" };
+    let fallback = if linux_has_rdna4() { "nvxrt-gfx11" } else { "nvxrt" };
+    [home.join(".cache").join(primary), home.join(".cache").join(fallback)]
+        .into_iter()
+        .find(|p| p.is_dir() && fs::read_dir(p).ok().is_some_and(|mut it| it.next().is_some()))
+}
+
+#[cfg(target_os = "linux")]
+fn stream_install_pipe(
+    app: AppHandle,
+    mut stream: impl Read,
+    tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let mut buf = [0u8; 4096];
+    let mut pending = Vec::new();
+    let mut last_bar = Instant::now() - Duration::from_secs(1);
+    let mut emit = |raw: &str| {
+        let clean = raw.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let is_bar = clean.starts_with('#') || clean.starts_with('=');
+        if is_bar {
+            if last_bar.elapsed() < Duration::from_millis(600) {
+                return;
+            }
+            last_bar = Instant::now();
+        } else {
+            emit_d4r_progress(&app, clean, 0, None);
+            let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+            guard.push(clean.to_owned());
+            if guard.len() > 16 {
+                guard.remove(0);
+            }
+        }
+        log_line(&app, "d4r", clean);
+    };
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&buf[..n]);
+                while let Some(pos) = pending.iter().position(|&b| b == b'\n' || b == b'\r') {
+                    let chunk: Vec<u8> = pending.drain(..=pos).collect();
+                    let text = String::from_utf8_lossy(&chunk);
+                    emit(&text);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !pending.is_empty() {
+        let text = String::from_utf8_lossy(&pending);
+        emit(&text);
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
 
     let dir = d4r_dir();
-    if d4r_ready(&dir) {
+    let needs_fg_setup = dir.join("d4r/fg/dlssg/nvngx.dll_dlssg_host.dll").is_file()
+        && !dir.join("d4r/fg/dlssg/dlssg_host.ini").is_file();
+    if d4r_ready(&dir) && !needs_fg_setup {
+        log_line(app, "d4r", &format!("D4R is already installed in {}.", dir.display()));
         return Ok(());
     }
+    log_line(app, "d4r", &format!("Installing D4R into {}...", dir.display()));
     fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
@@ -843,6 +973,7 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
         .is_some_and(|h| h.eq_ignore_ascii_case(D4R_ZIP_SHA256));
 
     if !cached_ok {
+        log_line(app, "d4r", &format!("Downloading {D4R_ZIP_URL}"));
         emit_d4r_progress(app, "Downloading d4r nightly (~310 MB)…", 0, None);
         let mut response = client
             .get(D4R_ZIP_URL)
@@ -871,14 +1002,19 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
             }
         }
         temp.flush()?;
+        log_line(app, "d4r", "Verifying d4r archive SHA-256...");
         emit_d4r_progress(app, "Verifying d4r SHA-256…", bytes, total);
         let actual = format!("{:x}", hasher.finalize());
         verify(&actual, D4R_ZIP_SHA256, "d4r-nightly.20261130.zip")?;
         temp.persist(&zip_path)
             .map_err(|e| anyhow::anyhow!("Saving {}: {}", zip_path.display(), e.error))?;
+        log_line(app, "d4r", "SHA-256 verified.");
+    } else {
+        log_line(app, "d4r", &format!("Using cached d4r archive ({}).", zip_path.display()));
     }
 
     if !dir.join("install.sh").is_file() {
+        log_line(app, "d4r", "Unpacking d4r archive...");
         emit_d4r_progress(app, "Unpacking d4r archive…", 0, None);
         let file = File::open(&zip_path)?;
         let mut archive = ZipArchive::new(file).context("Opening d4r ZIP archive")?;
@@ -901,6 +1037,7 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
                 }
             }
         }
+        log_line(app, "d4r", "Archive unpacked.");
     }
 
     emit_d4r_progress(
@@ -909,16 +1046,37 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
         0,
         None,
     );
-    let output = crate::process::command("bash")
-        .arg("install.sh")
+    log_line(app, "d4r", "Running bash install.sh --yes (downloads NVIDIA DLSS/Streamline & compiles GPU kernels)...");
+    let mut cmd = crate::process::command("bash");
+    cmd.arg("install.sh")
         .arg("--yes")
         .current_dir(&dir)
-        .output()
-        .context("Running d4r install.sh")?;
-    if !output.status.success() && !d4r_ready(&dir) {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-        bail!("d4r installer failed ({}): {}", output.status, tail);
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("WINEDLLOVERRIDES", "winemenubuilder.exe=d");
+    if let Some(proton) = crate::config::find_proton_installations().into_iter().next() {
+        cmd.env("D4R_PROTON", &proton.path);
+        log_line(app, "d4r", &format!("Using Proton: {}", proton.path.display()));
+    }
+    let mut child = cmd.spawn().context("Running d4r install.sh")?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let app_out = app.clone();
+    let tail_out = tail.clone();
+    let t_out = std::thread::spawn(move || stream_install_pipe(app_out, stdout, tail_out));
+    let app_err = app.clone();
+    let tail_err = tail.clone();
+    let t_err = std::thread::spawn(move || stream_install_pipe(app_err, stderr, tail_err));
+    let status = child.wait().context("Waiting for d4r install.sh")?;
+    let _ = t_out.join();
+    let _ = t_err.join();
+    if !status.success() && !d4r_ready(&dir) {
+        let lines = tail.lock().unwrap_or_else(|e| e.into_inner());
+        let summary = lines.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join(" | ");
+        log_line(app, "d4r", &format!("d4r installer failed ({status}): {summary}"));
+        bail!("d4r installer failed ({status}): {summary}");
     }
 
     let ini = dir.join("d4r/d4r.ini");
@@ -929,12 +1087,26 @@ fn install_d4r(app: &AppHandle, client: &Client) -> Result<()> {
         let _ = set_ini_key(&ini, "Kernels", "NativeFp8", "on");
         let _ = set_ini_key(&ini, "Kernels", "Fp8Wmma", "true");
     }
+    let shim = dir.join("d4r/nvngx.dll");
+    let next = dir.join("d4r/d4r_dlssg_next.dll");
+    if dir.join("d4r/fg/dlssg/nvngx.dll_dlssg_host.dll").is_file() && shim.is_file() {
+        let _ = fs::copy(&shim, &next);
+    }
 
     ensure!(
         d4r_ready(&dir),
         "d4r installation finished but required files are still missing in {}",
         dir.display()
     );
+    if let Some(cache_dir) = d4r_dlssg_cache_dir(&dir) {
+        log_line(
+            app,
+            "d4r",
+            &format!("D4R ready: DLSS SR + DLSS-G Frame Generation (kernels: {}).", cache_dir.display()),
+        );
+    } else {
+        log_line(app, "d4r", "D4R ready: DLSS Super Resolution installed (DLSS-G requires RDNA3/RDNA4).");
+    }
     Ok(())
 }
 
@@ -982,6 +1154,7 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             .context("Missing file name")?
             .to_string_lossy();
         progress(app, package, &format!("Verifying {display}"), 0, None);
+        log_line(app, package.id, &format!("Verifying {display}..."));
         let mut source = File::open(file).with_context(|| format!("Opening {}", file.display()))?;
         let actual = hash(&mut source)?;
         source.seek(SeekFrom::Start(0))?;
@@ -1007,7 +1180,9 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             );
         }
     }
-    commit(&dir, staged)
+    commit(&dir, staged)?;
+    log_line(app, package.id, &format!("Imported verified files for {}.", package.title));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1063,5 +1238,24 @@ mod tests {
         assert!(stage("modified".as_bytes(), temp.path(), &member).is_err());
         assert_eq!(fs::read_to_string(old).unwrap(), "original");
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn d4r_dlssg_cache_reads_ini_path_when_host_files_exist() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("nvxrt-cache");
+        fs::create_dir_all(&cache).unwrap();
+        let fg = temp.path().join("d4r/fg/dlssg");
+        fs::create_dir_all(fg.join("layer")).unwrap();
+        fs::write(fg.join("nvngx.dll_dlssg_host.dll"), b"host").unwrap();
+        fs::write(fg.join("dlssg_host.ini"), b"[Host]\n").unwrap();
+        fs::write(fg.join("layer/nvxrt_layer.json"), b"{}").unwrap();
+        fs::write(
+            temp.path().join("d4r/d4r.ini"),
+            format!("[FrameGeneration]\nBackend = dlssg\nKernelCache = {}\n", cache.display()),
+        )
+        .unwrap();
+        assert_eq!(d4r_dlssg_cache_dir(temp.path()), Some(cache));
     }
 }

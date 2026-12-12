@@ -76,6 +76,7 @@ const DEFAULT: u32 = u32::MAX;
 /// output size (an `f32`'s bits).
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+static ASKED_PRESET: AtomicU32 = AtomicU32::new(DEFAULT);
 
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
@@ -211,6 +212,29 @@ pub fn missing(upscaler: u32, why: &str) {
 /// reset.
 pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
+}
+
+/// Asks for a DLSS / D4R model preset: `0` for auto, `1..=15` for A..=O,
+/// `None` for the default (or `LARP_DLSS_PRESET`). Takes effect on the next
+/// dispatch by recreating the NGX feature when the resolved preset changes.
+pub fn ask_preset(which: Option<u32>) {
+    let val = which.filter(|&n| n <= 15).unwrap_or(DEFAULT);
+    ASKED_PRESET.store(val, Relaxed);
+}
+
+/// For the F10 settings menu: active DLSS / D4R preset status.
+pub fn preset_status() -> String {
+    let active = upscaler();
+    if !matches!(active, DLSS | D4R) {
+        return "Only used with DLSS or D4R.".to_owned();
+    }
+    let asked = current_preset();
+    if asked == PRESET_AUTO {
+        let ratio = render_ratio().unwrap_or(0.5);
+        format!("{} preset auto -> {}.", name(active), preset_name(auto_preset(ratio)))
+    } else {
+        format!("{} preset {} active.", name(active), preset_name(asked))
+    }
 }
 
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
@@ -591,9 +615,10 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
-    preset: u32,
     negate_jitter: bool,
     rr_available: bool,
+    fg_available: bool,
+    fg_max: u32,
     core: Core,
 }
 
@@ -616,6 +641,14 @@ pub(crate) fn ngx() -> Option<&'static Ngx> {
 
 pub fn rr_available() -> bool {
     NGX.get().is_some_and(|ngx| ngx.rr_available)
+}
+
+/// Maximum generated frames per title frame offered by D4R's DLSS-G host
+/// (feature 11: 1..=3 for 2x..=4x), or `None` when not available.
+pub(crate) fn d4r_fg_max() -> Option<u32> {
+    NGX.get()
+        .filter(|ngx| ngx.core == Core::D4r && ngx.fg_available)
+        .map(|ngx| ngx.fg_max.clamp(1, 3))
 }
 
 /// Whether startup would use DLSS with the RR runtime available.
@@ -760,6 +793,15 @@ fn preset() -> u32 {
     }
 }
 
+/// The preset currently requested: settings menu / `settings.ini` when set,
+/// else `LARP_DLSS_PRESET`, else K.
+fn current_preset() -> u32 {
+    match ASKED_PRESET.load(Relaxed) {
+        DEFAULT => preset(),
+        p => p,
+    }
+}
+
 fn auto_preset(ratio: f32) -> u32 {
     match ratio {
         r if r >= 0.55 => PRESET_K,
@@ -866,20 +908,63 @@ pub fn prepare_d4r() -> Result<String, String> {
         return Err(format!("no d4r shim at {}", shim.display()));
     }
     let boot = d4r_boot();
-    set_d4r_preset(match preset() {
+    set_d4r_preset(match current_preset() {
         PRESET_AUTO => PRESET_K,
         p => p,
     });
-    let path = shim.display().to_string();
-    let w = wide(&path);
-    // SAFETY: terminated absolute path.
-    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if module.is_null() {
-        // SAFETY: no arguments.
-        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        return Err(format!("d4r's shim {path} did not load (error {error})"));
-    }
-    let prepared = prepare_core(Core::D4r, module as usize, &path, Some(folder.display().to_string()));
+    let dlssg_host = folder.join("fg").join("dlssg").join("nvngx.dll_dlssg_host.dll");
+    let dlssg_ini = folder.join("fg").join("dlssg").join("dlssg_host.ini");
+    let dlssg_next = folder.join("d4r_dlssg_next.dll");
+    let want_dlssg = std::env::var("D4R_DLSSG_ENABLED").as_deref() == Ok("1")
+        && dlssg_host.is_file()
+        && dlssg_ini.is_file()
+        && dlssg_next.is_file();
+    let prepared = if want_dlssg {
+        let host_path = dlssg_host.display().to_string();
+        let hw = wide(&host_path);
+        // SAFETY: terminated absolute path.
+        let host_mod = unsafe { LoadLibraryExW(hw.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if !host_mod.is_null() {
+            match prepare_core(Core::D4r, host_mod as usize, &host_path, Some(folder.display().to_string())) {
+                Ok(line) => Ok(line),
+                Err(host_err) => {
+                    tracing::warn!(%host_err, "D4R: DLSS-G host failed to initialize; falling back to d4r/nvngx.dll");
+                    let path = shim.display().to_string();
+                    let w = wide(&path);
+                    // SAFETY: terminated absolute path.
+                    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+                    if module.is_null() {
+                        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                        Err(format!("d4r's shim {path} did not load (error {error})"))
+                    } else {
+                        prepare_core(Core::D4r, module as usize, &path, Some(folder.display().to_string()))
+                    }
+                }
+            }
+        } else {
+            let path = shim.display().to_string();
+            let w = wide(&path);
+            // SAFETY: terminated absolute path.
+            let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+            if module.is_null() {
+                let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                Err(format!("d4r's shim {path} did not load (error {error})"))
+            } else {
+                prepare_core(Core::D4r, module as usize, &path, Some(folder.display().to_string()))
+            }
+        }
+    } else {
+        let path = shim.display().to_string();
+        let w = wide(&path);
+        // SAFETY: terminated absolute path.
+        let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if module.is_null() {
+            // SAFETY: no arguments.
+            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            return Err(format!("d4r's shim {path} did not load (error {error})"));
+        }
+        prepare_core(Core::D4r, module as usize, &path, Some(folder.display().to_string()))
+    };
     let notes: Vec<&str> = D4R_BRIDGE.get().map(String::as_str).into_iter().chain(boot.as_deref()).collect();
     if notes.is_empty() {
         return prepared;
@@ -1013,6 +1098,8 @@ fn prepare_core(kind: Core, module: usize, core: &str, model: Option<String>) ->
     let init_result = map.get_i32(c"SuperSampling.FeatureInitResult");
     let rr_capable = map.get_i32(c"SuperSamplingDenoising.Available") == Some(1);
     let rr_available = rr_capable && rr_runtime_present(model.as_deref());
+    let fg_available = kind == Core::D4r && map.get_i32(c"FrameGeneration.Available") == Some(1);
+    let fg_max = map.get_u32(c"DLSSG.MultiFrameCountMax").unwrap_or(1).clamp(1, 3);
     // SAFETY: a map from `get_capability`, which the caller destroys.
     unsafe { destroy(caps) };
     if old_driver.is_some_and(|v| v != 0) {
@@ -1025,7 +1112,7 @@ fn prepare_core(kind: Core, module: usize, core: &str, model: Option<String>) ->
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
+    let preset = current_preset();
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         allocate,
@@ -1034,16 +1121,18 @@ fn prepare_core(kind: Core, module: usize, core: &str, model: Option<String>) ->
         evaluate,
         release,
         layout,
-        preset,
         negate_jitter,
         rr_available: kind == Core::Nvidia && rr_available,
+        fg_available,
+        fg_max,
         core: kind,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {}, RR {}, FG {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         if rr_available { "available" } else { "unavailable" },
+        if fg_available { format!("available (up to {}x)", fg_max + 1) } else { "unavailable".to_owned() },
         layout.name,
         if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" }
     ))
@@ -1074,6 +1163,7 @@ struct Feature {
     auto_exposure: bool,
     /// None for Super Resolution, or whether RR packs roughness with normals.
     packed: Option<bool>,
+    preset: u32,
     last_evaluated: AtomicU64,
 }
 
@@ -1420,7 +1510,7 @@ fn make_feature(
     list: *mut c_void,
     request: FeatureRequest,
 ) -> Option<Feature> {
-    let FeatureRequest { render, output, quality, auto_exposure, packed } = request;
+    let FeatureRequest { render, output, quality, auto_exposure, packed, preset: req_preset } = request;
     let _zone = larp_tracy::zone!("upscaler: make the feature");
     let mut params = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
@@ -1473,8 +1563,7 @@ fn make_feature(
             crate::rr::preset(),
         )
     } else {
-        let ratio = render[0] as f32 / output[0].max(1) as f32;
-        let resolved = if ngx.preset == PRESET_AUTO { auto_preset(ratio) } else { ngx.preset };
+        let resolved = req_preset;
         if ngx.core == Core::D4r {
             // d4r reads D4R_DLSS_PRESET at feature creation; setting it overrides
             // d4r.ini's default Model = K so DLSS 4.5 (M/L) or E/K runs as requested.
@@ -1541,6 +1630,7 @@ fn make_feature(
         quality,
         auto_exposure,
         packed,
+        preset: preset_val,
         last_evaluated: AtomicU64::new(0),
     })
 }
@@ -1552,6 +1642,7 @@ struct FeatureRequest {
     quality: i32,
     auto_exposure: bool,
     packed: Option<bool>,
+    preset: u32,
 }
 
 /// Choose the NGX mode from the active rectangle, never the allocation ceiling.
@@ -1568,7 +1659,10 @@ fn feature_request(
         && !output.contains(&0)
         && native_allowed(console, DLSS, native_output)
         && (console == Console::SeriesX || native_output == Some((output[0], output[1])));
-    let quality = match perf_quality(render[0] as f32 / output[0].max(1) as f32) {
+    let ratio = render[0] as f32 / output[0].max(1) as f32;
+    let asked_preset = current_preset();
+    let preset = if asked_preset == PRESET_AUTO { auto_preset(ratio) } else { asked_preset };
+    let quality = match perf_quality(ratio) {
         5 if !native => 2,
         mode => mode,
     };
@@ -1578,6 +1672,7 @@ fn feature_request(
         quality,
         auto_exposure,
         packed: None,
+        preset,
     }
 }
 
@@ -1604,6 +1699,7 @@ fn ensure_feature(
             && render[1] <= f.render[1]
             && (f.auto_exposure || !request.auto_exposure)
             && f.packed == request.packed
+            && f.preset == request.preset
     }) {
         return (slot.feature.clone(), false);
     }
@@ -1942,8 +2038,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             r.as_raw()
         });
 
+        let sr_preset = request.preset;
         if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
-            let request = FeatureRequest { packed: Some(guides.packed), ..request };
+            let request = FeatureRequest { packed: Some(guides.packed), preset: crate::rr::preset(), ..request };
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
             if let Some(feature) = feature {
                 crate::cardzones::own(list, "layer: DLSS Ray Reconstruction");
@@ -1976,7 +2073,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     if !keep_sr_with_rr() {
                         release_idle(&ctx.feature);
                     } else if made && dispatch == 1 && prewarm_sr() {
-                        let sr = FeatureRequest { packed: None, ..request };
+                        let sr = FeatureRequest { packed: None, preset: sr_preset, ..request };
                         let (standby, created) = ensure_feature(ngx, ctx, &ctx.feature, raw, render, sr);
                         if created {
                             state.after_foreign(list);
@@ -2266,5 +2363,18 @@ mod tests {
         assert_eq!(super::auto_preset(2.0 / 3.0), super::PRESET_K);
         assert_eq!(super::auto_preset(0.5), super::PRESET_M);
         assert_eq!(super::auto_preset(1.0 / 3.0), super::PRESET_L);
+    }
+
+    #[test]
+    fn live_dlss_preset_updates_feature_request() {
+        super::ask_preset(Some(super::PRESET_M));
+        let req_m = feature_request(Console::SeriesX, None, [1920, 1080], [1280, 720], [1920, 1080], false);
+        assert_eq!(req_m.preset, super::PRESET_M);
+        super::ask_preset(Some(super::PRESET_AUTO));
+        let req_perf = feature_request(Console::SeriesX, None, [1920, 1080], [960, 540], [1920, 1080], false);
+        assert_eq!(req_perf.preset, super::PRESET_M);
+        let req_up = feature_request(Console::SeriesX, None, [1920, 1080], [640, 360], [1920, 1080], false);
+        assert_eq!(req_up.preset, super::PRESET_L);
+        super::ask_preset(None);
     }
 }

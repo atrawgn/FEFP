@@ -148,6 +148,9 @@ if [[ "$SETUP_D4R" -eq 1 ]]; then
       vodka_ini_set "$d4r_ini" Kernels NativeFp8 on
       vodka_ini_set "$d4r_ini" Kernels Fp8Wmma true
     fi
+    if [[ -f "$LARP_LINUX_D4R_DIR/d4r/fg/dlssg/nvngx.dll_dlssg_host.dll" && -f "$LARP_LINUX_D4R_DIR/d4r/nvngx.dll" ]]; then
+      cp -f "$LARP_LINUX_D4R_DIR/d4r/nvngx.dll" "$LARP_LINUX_D4R_DIR/d4r/d4r_dlssg_next.dll"
+    fi
     vodka_d4r_ready "$LARP_LINUX_D4R_DIR" || exit 1
     printf 'D4R ready in %s.\n' "$LARP_LINUX_D4R_DIR"
   fi

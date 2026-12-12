@@ -485,6 +485,7 @@ export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_de
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
+  'dlss_preset',
   'ray_reconstruction',
   'upscaler_sharpening',
   'frame_generation',
@@ -501,7 +502,6 @@ export const linuxPathKeys: (keyof Paths)[] = ['protonPath', 'winePrefix']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
-  'dlssPreset',
   'dlssInt8',
   'upscaler_sharpener',
   'asyncCompute',
@@ -529,6 +529,7 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_rate: 'Limits FPS for steadier motion.',
   upscaler: 'Boosts FPS by rendering fewer pixels.',
   upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
+  dlss_preset: 'Changes how DLSS rebuilds the image. Leave on Auto if unsure.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
   upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',

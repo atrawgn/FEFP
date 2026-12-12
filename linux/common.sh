@@ -512,6 +512,32 @@ vodka_stage_d4r() {
       rm -f "$link"
     fi
   done
+  if [[ "$wanted" == "1" && -f "$d4r_dir/d4r/fg/dlssg/nvngx.dll_dlssg_host.dll" && -f "$d4r_dir/d4r/nvngx.dll" && ! -f "$d4r_dir/d4r/d4r_dlssg_next.dll" ]]; then
+    cp -f "$d4r_dir/d4r/nvngx.dll" "$d4r_dir/d4r/d4r_dlssg_next.dll"
+  fi
+}
+
+# Exports Vulkan/nvxrt env vars for D4R DLSS Frame Generation when kernels are present.
+vodka_enable_d4r_fg_env() {
+  local d4r_dir="$1" layer_dir="$1/d4r/fg/dlssg/layer" cache=""
+  [[ -f "$d4r_dir/d4r/fg/dlssg/nvngx.dll_dlssg_host.dll" && -f "$d4r_dir/d4r/fg/dlssg/dlssg_host.ini" && -f "$layer_dir/nvxrt_layer.json" ]] || return 0
+  if vodka_has_rdna4 && [[ -d "$HOME/.cache/nvxrt" ]]; then
+    cache="$HOME/.cache/nvxrt"
+  elif [[ -d "$HOME/.cache/nvxrt-gfx11" ]]; then
+    cache="$HOME/.cache/nvxrt-gfx11"
+  elif [[ -d "$HOME/.cache/nvxrt" ]]; then
+    cache="$HOME/.cache/nvxrt"
+  fi
+  [[ -n "$cache" ]] || return 0
+  export VK_ADD_LAYER_PATH="$layer_dir${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
+  case ":${VK_INSTANCE_LAYERS:-}:" in
+    *:VK_LAYER_NVXRT_nvx:*) ;;
+    *) export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}VK_LAYER_NVXRT_nvx" ;;
+  esac
+  export NVXRT_ENABLE=1 NVXRT_CACHE="$cache" NVXRT_LOG="$d4r_dir/d4r/fg/dlssg/nvxrt.log"
+  export NVXRT_TEX=hw NVXRT_ACC=fast NVXRT_SHADOW=b,c,r
+  export D4R_FG_BACKEND=dlssg D4R_DLSSG_ENABLED=1
+  if vodka_has_rdna4; then export D4R_DLSSG_LITE=0; else export D4R_DLSSG_LITE=1; fi
 }
 
 # Sets key $3 in section [$2] of INI file $1 to value $4.

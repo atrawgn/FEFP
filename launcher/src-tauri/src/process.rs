@@ -379,6 +379,14 @@ fn stage_linux_d4r(root: &Path, proton: &Path, wanted: bool) -> Result<()> {
             crate::runtimes::d4r_ready(&d4r_dir),
             "D4R is not installed yet. Install 'D4R (DLSS 4 / 4.5 on AMD)' in the Runtimes tab first."
         );
+        let shim = d4r_dir.join("d4r/nvngx.dll");
+        let next = d4r_dir.join("d4r/d4r_dlssg_next.dll");
+        if d4r_dir.join("d4r/fg/dlssg/nvngx.dll_dlssg_host.dll").is_file()
+            && shim.is_file()
+            && !next.is_file()
+        {
+            let _ = fs::copy(&shim, &next);
+        }
     }
     let nvapi_src = proton.join("files/lib/wine/nvapi/x86_64-windows/nvapi64.dll");
     for name in ["d4r", "d3d12.dll", "d3d12core.dll", "d4r_boot.dll", "nvapi64.dll"] {
@@ -972,14 +980,21 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     #[cfg(target_os = "linux")]
     {
         let _ = fs::create_dir_all(&data);
-        let wants_d4r = saved_settings.get("upscaler").map(String::as_str) == Some("d4r");
+        let fg_on = matches!(
+            saved_settings.get("frame_generation").map(String::as_str),
+            Some("2x" | "3x" | "4x")
+        );
+        let wants_d4r_fg =
+            fg_on && saved_settings.get("frame_generator").map(String::as_str) == Some("dlss");
+        let wants_d4r =
+            saved_settings.get("upscaler").map(String::as_str) == Some("d4r") || wants_d4r_fg;
         if !cfg!(test) {
             stage_linux_d4r(root, &linux_proton, wants_d4r)?;
         }
         if wants_d4r {
             let d4r = crate::runtimes::d4r_dir();
             if d4r.is_dir() {
-                pv_paths.push(d4r);
+                pv_paths.push(d4r.clone());
             }
             let existing = std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
             let overrides = if existing.is_empty() {
@@ -988,6 +1003,38 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 format!("{existing};nvcuda=b;nvapi64=n")
             };
             child.env("WINEDLLOVERRIDES", overrides);
+            if let Some(cache_dir) = crate::runtimes::d4r_dlssg_cache_dir(&d4r) {
+                let layer_dir = d4r.join("d4r/fg/dlssg/layer");
+                let prev_layer = std::env::var("VK_ADD_LAYER_PATH").unwrap_or_default();
+                let layer_path = if prev_layer.is_empty() {
+                    layer_dir.to_string_lossy().into_owned()
+                } else {
+                    format!("{}:{prev_layer}", layer_dir.display())
+                };
+                let prev_layers = std::env::var("VK_INSTANCE_LAYERS").unwrap_or_default();
+                let layers = if prev_layers.contains("VK_LAYER_NVXRT_nvx") {
+                    prev_layers
+                } else if prev_layers.is_empty() {
+                    "VK_LAYER_NVXRT_nvx".to_owned()
+                } else {
+                    format!("{prev_layers}:VK_LAYER_NVXRT_nvx")
+                };
+                child
+                    .env("VK_ADD_LAYER_PATH", layer_path)
+                    .env("VK_INSTANCE_LAYERS", layers)
+                    .env("NVXRT_ENABLE", "1")
+                    .env("NVXRT_CACHE", &cache_dir)
+                    .env("NVXRT_LOG", d4r.join("d4r/fg/dlssg/nvxrt.log"))
+                    .env("NVXRT_TEX", "hw")
+                    .env("NVXRT_ACC", "fast")
+                    .env("NVXRT_SHADOW", "b,c,r")
+                    .env("D4R_FG_BACKEND", "dlssg")
+                    .env("D4R_DLSSG_ENABLED", "1")
+                    .env(
+                        "D4R_DLSSG_LITE",
+                        if crate::runtimes::linux_has_rdna4() { "0" } else { "1" },
+                    );
+            }
         }
         pv_paths.push(data.clone());
         pv_paths.push(fsr_dir.clone());
@@ -1036,7 +1083,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
         child.env(resolution.env.unwrap(), &launch.resolution);
     }
-    if launch.dlss_preset != DEFAULT {
+    if launch.dlss_preset != DEFAULT && !saved_settings.contains_key("dlss_preset") {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
     if launch.dlss_int8 != "off" {

@@ -176,6 +176,11 @@ export interface RuntimeProgress {
   total: number | null
 }
 
+export interface RuntimeLog {
+  id: string
+  text: string
+}
+
 export interface PathCheckState {
   state: 'ok' | 'missing' | 'optional' | 'error'
   detail: string

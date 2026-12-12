@@ -105,7 +105,7 @@ jobs:
 
       - name: Run launcher tests
         run: |
-          (cd launcher && pnpm install --frozen-lockfile && pnpm test)
+          (cd launcher && pnpm install --frozen-lockfile && pnpm test && pnpm run build)
           cargo test --manifest-path launcher/src-tauri/Cargo.toml
 
       - name: Build and package Linux/AMD release

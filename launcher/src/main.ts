@@ -69,6 +69,7 @@ import type {
   ProcessStatus,
   PromptStyle,
   ProtonInstall,
+  RuntimeLog,
   RuntimeProgress,
   SaveSource,
   SetupCheck,
@@ -140,6 +141,8 @@ let stopping = false
 let runtimeBusy = false
 let runtimeLoading = false
 let runtimeProgress: RuntimeProgress | undefined
+let runtimeLogs: { ts: string; id: string; text: string }[] = []
+const MAX_RUNTIME_LOGS = 2000
 let updateInfo: UpdateInfo | undefined
 let updateChecking = false
 let updateInstalling = false
@@ -297,6 +300,11 @@ function upscalerOptions(): SegmentedOption[] {
 
 function frameGeneratorOptions(): SegmentedOption[] {
   if (isAmdGpu()) {
+    if (isLinuxHost()) {
+      return segmentedTitleControls.frame_generator.map(o =>
+        o.value === 'dlss' ? { ...o, label: D4R_OPTION_LABEL } : o,
+      )
+    }
     return segmentedTitleControls.frame_generator.filter(o => o.value !== 'dlss')
   }
   return segmentedTitleControls.frame_generator
@@ -304,7 +312,8 @@ function frameGeneratorOptions(): SegmentedOption[] {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  const fsrOnly2x = gen === 'fsr' || (gen === 'default' && isAmdGpu())
+  const d4rInstalled = packages.some(p => p.id === 'd4r' && p.status !== 'Missing')
+  const fsrOnly2x = gen === 'fsr' || (gen === 'default' && isAmdGpu() && !(isLinuxHost() && d4rInstalled))
   if (!fsrOnly2x) return segmentedTitleControls.frame_generation
   const reason = 'FSR Frame Generation supports 2× only.'
   return segmentedTitleControls.frame_generation.map(opt =>
@@ -373,7 +382,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
   }
-  if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
+  if (key === 'dlss_preset' || key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
     }
@@ -1298,9 +1307,29 @@ function renderXessBannerOnPlay(): string {
     </div>`
 }
 
+function renderDlssPresetSelectHtml(id: string, disabled = false): string {
+  const def = definitions.get('dlss_preset')
+  const choices = def?.choices ?? ['auto', 'K', 'M', 'L', 'J', 'E', 'D', 'C', 'B', 'A']
+  const current = settingValue('dlss_preset')
+  const opts: [string, string][] = [
+    ['default', t('Auto ({0})', 'K')],
+    ...choices.map(c => [c, c === 'auto' ? t('Auto') : c] as [string, string]),
+  ]
+  return `
+    <div class="select-wrap">
+      <select id="${id}" class="select-native" data-setting="dlss_preset"${disabled ? ' disabled' : ''}>
+        ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
 function renderD4rBannerOnPlay(): string {
   if (!runtimesChecked || !isLinuxHost()) return ''
-  if (settingValue('upscaler') !== 'd4r') return ''
+  const fg = settingValue('frame_generation')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const wantsD4r = settingValue('upscaler') === 'd4r' || (fgActive && settingValue('frame_generator') === 'dlss')
+  if (!wantsD4r) return ''
   const missing = packages.some(pkg => pkg.id === 'd4r' && pkg.status === 'Missing')
   if (!missing) return ''
   const unavailable = !config.paths.larpExe
@@ -1311,7 +1340,7 @@ function renderD4rBannerOnPlay(): string {
         <span class="dot warn"></span>
         <span>
           <strong>D4R (DLSS 4 / 4.5 on AMD) Required</strong>
-          <span class="mfg-inline-sub">Downloads countervolts/d4r (~310 MB) and compiles local GPU kernels once.</span>
+          <span class="mfg-inline-sub">Downloads countervolts/d4r (~310 MB) and compiles local GPU kernels for DLSS upscaling &amp; Frame Gen.</span>
         </span>
       </div>
       <div class="mfg-inline-actions">
@@ -1354,15 +1383,18 @@ function renderQuickGraphicsInner(): string {
           ? t('DLAA is unavailable with these settings. Using Quality.')
           : t('Boosts FPS by rendering fewer pixels.'),
         renderSegmentedHtml('setting', 'upscaler', up, upscalerOptions()) +
-          renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
+          renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off') +
+          (up === 'dlss' || up === 'd4r' ? renderDlssPresetSelectHtml('quick-dlss-preset') : ''),
       )}
       ${row(
         t('Frame generation'),
         !fgOff && gen === 'xess'
           ? 'Intel XeSS inserts 1–3 generated frames (2×–4×) via XeFG.'
-          : !fgOff && (gen === 'fsr' || (gen === 'default' && isAmdGpu()))
-            ? t('AMD FSR inserts 1 generated frame (2×) on any GPU.')
-            : t('Adds extra frames for smoother motion.'),
+          : !fgOff && gen === 'dlss' && isAmdGpu() && isLinuxHost()
+            ? 'D4R (DLSS-G) inserts 1–3 generated frames (2×–4×) on RDNA3/RDNA4.'
+            : !fgOff && (gen === 'fsr' || (gen === 'default' && isAmdGpu()))
+              ? t('AMD FSR inserts 1 generated frame (2×) on any GPU.')
+              : t('Adds extra frames for smoother motion.'),
         renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
           renderSegmentedHtml('setting', 'frame_generator', gen, frameGeneratorOptions(), fgOff),
       )}
@@ -1389,7 +1421,11 @@ function renderFactsBarInner(): string {
   const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
-  const requiredPackages = packages.filter(p => p.id !== 'd4r' || settingValue('upscaler') === 'd4r')
+  const fgVal = settingValue('frame_generation')
+  const wantsD4rPkg =
+    settingValue('upscaler') === 'd4r' ||
+    (fgVal !== 'default' && fgVal !== 'off' && settingValue('frame_generator') === 'dlss')
+  const requiredPackages = packages.filter(p => p.id !== 'd4r' || wantsD4rPkg)
   const verifiedCount = requiredPackages.filter(p => p.status === 'Verified').length
   const totalCount = requiredPackages.length || (isLinuxHost() ? 3 : 9)
   const rtOk = runtimesChecked && verifiedCount === totalCount
@@ -2382,10 +2418,6 @@ function drawSettingsTabContent(): void {
     const visibleFields = isNvidiaGpu()
       ? upscalingTabFields
       : upscalingTabFields.filter(key => !NVIDIA_ONLY_FIELDS.has(key))
-    if (isLinuxHost() && isAmdGpu() && settingValue('upscaler') === 'd4r') {
-      const idx = visibleFields.indexOf('upscaler_mode')
-      visibleFields.splice(idx >= 0 ? idx + 1 : 2, 0, 'dlssPreset')
-    }
     host.innerHTML = `
       ${renderUpscalingCallout()}
       ${renderDlssRuntimeCallouts()}
@@ -2741,7 +2773,44 @@ function renderRuntimes(): string {
       <section class="card" id="runtime-list" aria-label="${tx('Runtime packages')}">
         ${listHtml}
       </section>
+
+      <section class="card runtime-console-card" id="runtime-console-card"${runtimeBusy || runtimeLogs.length > 0 ? '' : ' hidden'}>
+        <div class="runtime-console-head">
+          <div class="runtime-console-title">
+            <span class="dot ${runtimeBusy ? 'live' : 'ok'}" id="runtime-console-dot"></span>
+            <span>Install Console</span>
+            <span class="runtime-console-count" id="runtime-console-count">${runtimeLogs.length}</span>
+          </div>
+          <button type="button" class="btn sm ghost" data-action="clear-runtime-log">Clear</button>
+        </div>
+        <div class="runtime-console-body" id="runtime-console-body" role="log" aria-live="polite">${runtimeLogs
+          .map(
+            entry =>
+              `<div class="runtime-log-line"><span class="runtime-log-ts">${esc(entry.ts)}</span><span class="runtime-log-pkg">[${esc(entry.id)}]</span><span class="runtime-log-msg">${esc(entry.text)}</span></div>`,
+          )
+          .join('')}</div>
+      </section>
     </div>`
+}
+
+function appendRuntimeLogLine(entry: { ts: string; id: string; text: string }): void {
+  const card = el('runtime-console-card')
+  const body = el('runtime-console-body')
+  const count = el('runtime-console-count')
+  const dot = el('runtime-console-dot')
+  if (card) card.hidden = false
+  if (count) count.textContent = String(runtimeLogs.length)
+  if (dot) dot.className = `dot ${runtimeBusy ? 'live' : 'ok'}`
+  if (!body) return
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40
+  const row = document.createElement('div')
+  row.className = 'runtime-log-line'
+  row.innerHTML = `<span class="runtime-log-ts">${esc(entry.ts)}</span><span class="runtime-log-pkg">[${esc(entry.id)}]</span><span class="runtime-log-msg">${esc(entry.text)}</span>`
+  body.appendChild(row)
+  while (body.childElementCount > MAX_RUNTIME_LOGS) {
+    body.firstElementChild?.remove()
+  }
+  if (nearBottom) body.scrollTop = body.scrollHeight
 }
 
 function drawRuntimeProgress(): void {
@@ -3359,8 +3428,13 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     bytes: 0,
     total: null,
   }
+  if (tab !== 'Runtimes') {
+    selectTab('Runtimes')
+  }
   updateChrome()
   drawRuntimeProgress()
+  const consoleCard = el('runtime-console-card')
+  if (consoleCard) consoleCard.hidden = false
   setNotice()
 
   try {
@@ -3807,8 +3881,13 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await stopProcess()
       break
     case 'rail-status':
-      if (process?.active || process?.failed) selectTab('Console')
+      if (runtimeBusy) selectTab('Runtimes')
+      else if (process?.active || process?.failed) selectTab('Console')
       else selectTab('Play')
+      break
+    case 'clear-runtime-log':
+      runtimeLogs = []
+      if (tab === 'Runtimes') renderPane()
       break
     case 'open-palette':
       setPaletteOpen(!paletteOpen)
@@ -4752,6 +4831,14 @@ async function main(): Promise<void> {
       runtimeProgress = payload
       updateTopbarLiveChip()
       if (tab === 'Runtimes') drawRuntimeProgress()
+    }),
+    listen<RuntimeLog>('runtime-log', ({ payload }) => {
+      const entry = { ts: formatTimestamp(), id: payload.id, text: payload.text }
+      runtimeLogs.push(entry)
+      if (runtimeLogs.length > MAX_RUNTIME_LOGS) {
+        runtimeLogs.splice(0, runtimeLogs.length - MAX_RUNTIME_LOGS)
+      }
+      if (tab === 'Runtimes') appendRuntimeLogLine(entry)
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       updateProgress = payload
