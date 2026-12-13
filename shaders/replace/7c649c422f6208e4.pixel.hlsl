@@ -259,8 +259,21 @@ float4 main(PSInput inp) : SV_Target0
 
         Texture2D<float4> bloomTex = ResourceDescriptorHeap[view_slot(tabB, 1248u)];
         float3 bloomRGB = bloomTex.Sample(s2, bloomUV).rgb;
+        bloomRGB = select(isfinite(bloomRGB), max(bloomRGB, 0.0f), 0.0f);
 
-        color = mad(r040.x, expScale * bloomRGB, localExp * color);
+        // FEFP night-flare & glare soft-knee: couple bloom/starburst/lens-flare to
+        // bilateral local exposure and smoothly compress extreme flare spikes while
+        // keeping subtle ambient glow & daylight untouched (0 extra texture fetches).
+        float3 bloomTerm = (r040.x * expScale) * bloomRGB;
+        bloomTerm *= lerp(1.0f, min(localExp, 1.0f), 0.65f);
+        float camExp = max(inp.tc0.z, 1e-4f);
+        float bloomEv = max(bloomTerm.r, max(bloomTerm.g, bloomTerm.b)) * camExp;
+        float bloomAtten = 0.28f * rcp(0.28f + bloomEv);
+        float sceneEv = max(luma * localExp * camExp, 0.02f);
+        float flareRatio = bloomEv * rcp(sceneEv + 0.14f);
+        float streakDamp = rcp(1.0f + max(flareRatio - 0.75f, 0.0f) * 0.65f);
+
+        color = mad(bloomAtten * streakDamp, bloomTerm, localExp * color);
         color = max(color * inp.tc0.z, 0.0f);
 
         // Optional pivot power curve (r520.y != 0).

@@ -1801,11 +1801,15 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        let vendor = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map_or(0, |d| d.VendorId);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let vendor = desc.as_ref().map_or(0, |d| d.VendorId);
+        let device_id = desc.as_ref().map_or(0, |d| d.DeviceId);
         let nvidia = vendor == 0x10de;
         let amd = vendor == 0x1002;
+        let rdna2 = amd && larp_shader::emit::rdna2_device(device_id);
         larp_shader::emit::set_host_nvidia(nvidia);
         larp_shader::emit::set_host_amd(amd);
+        larp_shader::emit::set_host_rdna2(rdna2);
         // Before any swap chain is made (NVIDIA Streamline only; skip on AMD/Wine or when Intel XeSS FG is requested).
         if nvidia && !crate::xefg::on() {
             crate::streamline::init(&device);

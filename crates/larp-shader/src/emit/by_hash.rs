@@ -11,7 +11,8 @@
 //!   consulted from [`crate::native::NativeProgram::patched_code`], which every translation
 //!   path builds its IR from). What follows – IR, structurisation, lowering – then treats the
 //!   program like any other. The key is the length and FNV-1a of the code, the only bytes
-//!   that path holds.
+//!   that path holds. Code replaced to keep more in LDS than the title's build of the program
+//!   allocates gets its LDS by the same key ([`LDS_BYTES`]).
 //! - Lowering rules ([`Rules`], [`TABLE`]): what the lowering does differently for the
 //!   program ([`rules`], entered in `emit` for every form tried). The key is the first 8
 //!   bytes of the BLAKE3 hash of the container's `DXIL` part (the console code and its stage
@@ -51,6 +52,32 @@ pub(crate) struct Code {
 
 /// The table.
 pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
+const REFLECTION_WEIGHTS: &[Code] = include!("by_hash/reflection_weights.rs");
+
+fn reflection_stability_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_REFLECTION_STABILITY").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no")
+        )
+    })
+}
+
+fn reflection_weight_rules(code: &[u8], fnv: u64) -> &'static [Code] {
+    let tr2 = &REFLECTION_WEIGHTS[0];
+    if reflection_stability_enabled()
+        && code.len() == tr2.len
+        && fnv == tr2.fnv
+        && REFLECTION_WEIGHTS
+            .iter()
+            .all(|r| code.get(r.from..r.to) == Some(&0x4500u32.to_le_bytes()[..]))
+    {
+        REFLECTION_WEIGHTS
+    } else {
+        &[]
+    }
+}
 
 /// The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two builds
 /// of the program in [`CODE`]: see the comment of the first.
@@ -61,7 +88,10 @@ const S_NOP: u32 = 0xBF80_0000;
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
-    let (len, fnv) = (code.len(), code_key(code));
+    code_rules_for(code.len(), code_key(code))
+}
+
+fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
@@ -70,7 +100,9 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
 /// this host.
 pub(crate) fn replace_code(code: &mut [u8]) {
-    let rules: Vec<&Code> = code_rules(code).collect();
+    let fnv = code_key(code);
+    let mut rules: Vec<&Code> = code_rules_for(code.len(), fnv).collect();
+    rules.extend(reflection_weight_rules(code, fnv));
     for rule in rules {
         let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
         for (at, word) in (rule.from..rule.to).step_by(4).zip(words) {
@@ -85,6 +117,22 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// Shared memory required by replacement code on every host, keyed by the same
+/// (length, FNV-1a) as CODE. The last field is the allocation in bytes.
+const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
+
+fn lds_rule(len: usize, fnv: u64) -> Option<u32> {
+    LDS_BYTES.iter().find(|e| e.0 == len && e.1 == fnv).map(|e| e.2)
+}
+
+/// Only hash candidates. This runs once per lowering attempt, on the original code.
+pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
+    if !LDS_BYTES.iter().any(|e| e.0 == code.len()) {
+        return cs.lds_bytes();
+    }
+    lds_rule(code.len(), code_key(code)).unwrap_or_else(|| cs.lds_bytes())
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -502,21 +550,22 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     };
     let h = hash(&c);
     let mut f = Feed(blake3::Hasher::new());
-    let mut any = false;
-    // [`CODE`], by the code of the program `translate` builds from
-    // (`NativeProgram::patched_code`), on this host
-    let program = super::translated_program(&c).ok();
-    for rule in program.iter().flat_map(|p| code_rules(&p.code)) {
-        let Code { len, fnv, from, to, words, every_host } = rule;
-        f.u64(1);
-        f.usize(*len);
-        f.u64(*fnv);
-        f.usize(*from);
-        f.usize(*to);
-        f.list(words, |f, &w| f.u32(w));
-        f.bool(*every_host);
-        any = true;
-    }
+    // Hash the stored code once for both the replacements and their LDS allocation.
+    let mut any = super::translated_program(&c).is_ok_and(|p| {
+        let fnv = code_key(&p.code);
+        let mut hit = feed_code(&mut f, p.code.len(), fnv);
+        for rule in reflection_weight_rules(&p.code, fnv) {
+            f.u64(1);
+            f.usize(rule.len);
+            f.u64(rule.fnv);
+            f.usize(rule.from);
+            f.usize(rule.to);
+            f.list(rule.words, |f, &w| f.u32(w));
+            f.bool(rule.every_host);
+            hit = true;
+        }
+        hit
+    });
     // [`TABLE`], by the code's key
     let r = rules(&c);
     if r != Rules::default() {
@@ -588,6 +637,28 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
+fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
+    let mut any = false;
+    for rule in code_rules_for(len, fnv) {
+        let Code { len, fnv, from, to, words, every_host } = rule;
+        f.u64(1);
+        f.usize(*len);
+        f.u64(*fnv);
+        f.usize(*from);
+        f.usize(*to);
+        f.list(words, |f, &w| f.u32(w));
+        f.bool(*every_host);
+        any = true;
+    }
+    // [`LDS_BYTES`], by the same code
+    if let Some(bytes) = lds_rule(len, fnv) {
+        f.u64(10);
+        f.u32(bytes);
+        any = true;
+    }
+    any
+}
+
 /// The encoding [`rules_for`] digests: every number as 8 bytes little-endian, a list with its
 /// length first, a choice by a number of its own.
 pub(super) struct Feed(blake3::Hasher);
@@ -634,6 +705,9 @@ impl Feed {
         }
     }
 }
+
+#[cfg(test)]
+mod reflection_tests;
 
 #[cfg(test)]
 mod loops_open_tests {
