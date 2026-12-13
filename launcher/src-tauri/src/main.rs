@@ -76,6 +76,15 @@ fn list_protons() -> Vec<config::ProtonInstall> {
 }
 
 #[tauri::command]
+fn clear_shader_cache(state: State<'_, Launcher>, cache_dir: PathBuf) -> Reply<u64> {
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Cannot clear shader cache while an operation is running".to_owned())?;
+    reply(clear_cache_dir_safe(&cache_dir))
+}
+
+#[tauri::command]
 fn check_path(key: String, path: PathBuf) -> Reply<()> {
     reply(validate_path(&key, &path))
 }
@@ -403,6 +412,7 @@ fn main() {
             bootstrap,
             hardware_info,
             list_protons,
+            clear_shader_cache,
             check_path,
             save_config,
             load_settings,
@@ -428,6 +438,36 @@ fn main() {
         .expect("LARP Launcher failed to start");
 }
 
+fn clear_cache_dir_safe(dir: &Path) -> Result<u64> {
+    anyhow::ensure!(!dir.as_os_str().is_empty(), "Shader cache directory is not set");
+    let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    anyhow::ensure!(
+        canonical.parent().is_some(),
+        "Refusing to clear filesystem root"
+    );
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && canonical == home
+    {
+        anyhow::bail!("Refusing to clear home directory");
+    }
+    if !canonical.is_dir() {
+        return Ok(0);
+    }
+    let mut removed = 0u64;
+    for entry in fs::read_dir(&canonical)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            fs::remove_dir_all(&path)?;
+            removed += 1;
+        } else {
+            fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn portable_directory(dir: &Path) -> bool {
     dir.join("launcher-config.json").is_file()
         || dir.join("fefp-portable.txt").is_file()
@@ -448,4 +488,16 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     assert!(!portable_directory(dir));
     fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
+}
+
+#[test]
+fn clear_cache_dir_safe_removes_contents_and_rejects_root() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("a.bin"), b"123").unwrap();
+    fs::create_dir(temp.path().join("sub")).unwrap();
+    fs::write(temp.path().join("sub/b.bin"), b"456").unwrap();
+    assert_eq!(clear_cache_dir_safe(temp.path()).unwrap(), 2);
+    assert!(fs::read_dir(temp.path()).unwrap().next().is_none());
+    assert!(clear_cache_dir_safe(Path::new("/")).is_err());
+    assert!(clear_cache_dir_safe(Path::new("")).is_err());
 }

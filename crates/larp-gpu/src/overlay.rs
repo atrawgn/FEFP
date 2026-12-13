@@ -64,6 +64,9 @@ pub enum Band {
     /// scale). The row is three pixels higher than the bar. Its spans are
     /// not drawn.
     Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
+    /// Geometric Palestinian keffiyeh diamond-lattice & Sumud chevron accent strip
+    /// (Obsidian + Chalk weave, Crimson left chevron, Heritage Emerald hairline).
+    Keffiyeh,
 }
 
 /// Text at a column of the panel's grid.
@@ -96,9 +99,10 @@ enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    Splash = 3,
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Splash];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -107,7 +111,7 @@ struct Slot {
     panel: Mutex<Option<(u64, Panel)>>,
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
+static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -166,6 +170,16 @@ pub(crate) fn show_at_top(panel: Panel) {
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+/// Shows `panel` as a centered startup landing splash (yields automatically while F10 is open).
+pub(crate) fn show_splash(panel: Panel) {
+    put(Place::Splash, panel);
+}
+
+/// Hides the startup landing splash.
+pub(crate) fn hide_splash() {
+    take_away(Place::Splash);
 }
 
 /// Which screen corner the F9 performance HUD docks to (`0` top-left,
@@ -503,6 +517,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Bars(_) => 2 * look.row + 4,
         Band::Head => 2 * look.row + 2,
         Band::Meter { thick, .. } => u32::from(*thick) + 6,
+        Band::Keffiyeh => 14,
         Band::Plain | Band::Selected => look.row,
     }
 }
@@ -510,7 +525,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
 /// Where the first row starts before scaling: a title or hero head row sits
 /// neatly against the top accent stripe, any other a margin below it.
 fn top(panel: &Panel, look: &Look) -> u32 {
-    if panel.rows.first().is_some_and(|r| matches!(r.band, Band::Title | Band::Head)) {
+    if panel.rows.first().is_some_and(|r| matches!(r.band, Band::Title | Band::Head | Band::Keffiyeh)) {
         3
     } else {
         look.margin
@@ -748,6 +763,51 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 let bar_w = px(3).max(2) as f32;
                 let bar_pad = px(4) as f32;
                 fill_rrect(&mut pixels, sx0 + px(2) as f32, y0 + bar_pad, sx0 + px(2) as f32 + bar_w, y1 - bar_pad, bar_w * 0.5, p.accent, p.accent, 1.0, true);
+            }
+            Band::Keffiyeh => {
+                // Palestinian Sumud geometric band: obsidian field, crisp chalk keffiyeh diamond
+                // weave across the span, bold crimson left chevron, and emerald bottom hairline.
+                const OBSIDIAN: [u8; 3] = [0x0c, 0x0d, 0x10];
+                const CHALK: [u8; 3] = [0xf2, 0xee, 0xe5];
+                const CRIMSON: [u8; 3] = [0xce, 0x11, 0x26];
+                const EMERALD: [u8; 3] = [0x00, 0x7a, 0x3d];
+                let bx0 = (cx0 + px(look.margin) as f32).round() as u32;
+                let bx1 = (cx1 - px(look.margin) as f32).round().min(width as f32) as u32;
+                let by0 = (y0 + px(2) as f32).round() as u32;
+                let by1 = (y1 - px(2) as f32).round().min(height as f32) as u32;
+                let band_h = by1.saturating_sub(by0).max(1);
+                let chevron_w = (band_h * 2).min(bx1.saturating_sub(bx0) / 4);
+                let cell = px(6).max(4);
+                let half = (cell / 2) as i32;
+                for y_px in by0..by1 {
+                    let row_off = (y_px * width) as usize;
+                    let ly = y_px - by0;
+                    let dy_mid = (ly as i32 - (band_h as i32 / 2)).abs() as u32;
+                    let chev_edge = chevron_w.saturating_sub(dy_mid * 2);
+                    let bottom_hair = ly + 1 >= band_h;
+                    let top_hair = ly == 0;
+                    for x_px in bx0..bx1 {
+                        let lx = x_px - bx0;
+                        let at = row_off + x_px as usize;
+                        pixels[at] = over_pm(pixels[at], OBSIDIAN, 0.92);
+                        if lx < chev_edge {
+                            pixels[at] = over_pm(pixels[at], CRIMSON, 0.96);
+                        } else if bottom_hair {
+                            pixels[at] = over_pm(pixels[at], EMERALD, 0.90);
+                        } else if top_hair {
+                            pixels[at] = over_pm(pixels[at], CHALK, 0.35);
+                        } else {
+                            let gx = (lx % cell) as i32 - half;
+                            let gy = (ly % cell) as i32 - half;
+                            let dist = gx.abs() + gy.abs();
+                            if dist == half {
+                                pixels[at] = over_pm(pixels[at], CHALK, 0.78);
+                            } else if dist == 0 {
+                                pixels[at] = over_pm(pixels[at], EMERALD, 0.65);
+                            }
+                        }
+                    }
+                }
             }
             Band::Rule => {
                 let lx0 = cx0 + px(look.margin) as f32;
@@ -1035,9 +1095,9 @@ mod copy {
     // SAFETY: D3D12 resources are free-threaded.
     unsafe impl Send for TexRing {}
 
-    static TEX_RINGS: [Mutex<TexRing>; 3] = [const {
+    static TEX_RINGS: [Mutex<TexRing>; 4] = [const {
         Mutex::new(TexRing { slots: [None, None], next: 0 })
-    }; 3];
+    }; 4];
 
     #[derive(Clone)]
     pub(super) struct Prepared(Arc<PreparedInner>);
@@ -1052,7 +1112,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
 
     fn supported_format(format: DXGI_FORMAT) -> bool {
         matches!(
@@ -1173,6 +1233,9 @@ mod copy {
         }
         let mut kept = Vec::new();
         for &place in &PLACES {
+            if place == Place::Splash && SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire) {
+                continue;
+            }
             if SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire) {
                 record_one(host, list, back, format, width, height, place, &mut kept);
             }
@@ -1204,14 +1267,14 @@ mod copy {
         }
         let d = drawn.get_or_insert_with(|| Drawn { output, panel: None, number: 0 });
         let look_of = |panel: &Panel| match place {
-            Place::Middle => {
+            Place::Middle | Place::Splash => {
                 let s = scale(panel, width, height);
                 (s > 0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => corner_look(panel, width, height),
         };
         if let Some((number, picture, look)) = picture(place, d.number, look_of) {
-            let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+            let inset = if matches!(place, Place::Middle | Place::Splash) { 0 } else { look.px(CORNER_INSET) };
             d.panel = prepare(host, place, &picture, inset);
             if d.panel.is_some() {
                 d.number = number;
@@ -1285,7 +1348,7 @@ mod copy {
             kept.push(buffer);
         }
         let (x, y) = match place {
-            Place::Middle => ((width - inner.width) / 2, (height - inner.height) / 2),
+            Place::Middle | Place::Splash => ((width - inner.width) / 2, (height - inner.height) / 2),
             Place::Corner => {
                 let near = inner.inset.saturating_sub(inner.shadow);
                 let far_x = width.saturating_sub(inner.width + near);
@@ -1363,6 +1426,26 @@ mod theme_tests {
         let center = pic.pixels[(pic.height / 2 * pic.width + pic.width / 2) as usize];
         assert!(center[3] >= 200, "expected translucent card interior, got alpha {}", center[3]);
         // Every pixel must satisfy premultiplied alpha invariant (r, g, b <= a).
+        for &[r, g, b, a] in &pic.pixels {
+            assert!(r <= a && g <= a && b <= a, "non-premultiplied pixel [{r}, {g}, {b}, {a}]");
+        }
+    }
+
+    #[test]
+    fn keffiyeh_band_preserves_premultiplied_alpha() {
+        let panel = Panel {
+            columns: 44,
+            rows: vec![
+                Row { band: Band::Keffiyeh, spans: Vec::new() },
+                Row {
+                    band: Band::Head,
+                    spans: vec![Span { column: 0, text: "FEFP".into(), tone: Tone::Heading }],
+                },
+                Row { band: Band::Keffiyeh, spans: Vec::new() },
+            ],
+        };
+        let pic = raster(&panel, Look::menu(1));
+        assert!(pic.width > 100 && pic.height > 40);
         for &[r, g, b, a] in &pic.pixels {
             assert!(r <= a && g <= a && b <= a, "non-premultiplied pixel [{r}, {g}, {b}, {a}]");
         }

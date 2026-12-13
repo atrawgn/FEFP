@@ -87,6 +87,7 @@ import fefpIconUrl from './assets/fefp-icon.png'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './fefp-reborn.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
@@ -1452,7 +1453,7 @@ function updateQuickGraphics(): void {
   updateChrome()
 }
 
-type PlayProfileId = 'competitive' | 'balanced' | 'fidelity'
+type PlayProfileId = 'competitive' | 'balanced' | 'fidelity' | 'city-smooth'
 type ProfileEngine = 'fsr' | 'dlss'
 let chosenProfileEngine: ProfileEngine | null = null
 
@@ -1472,6 +1473,8 @@ function detectActivePlayProfile(engine: ProfileEngine): PlayProfileId | null {
   const fgOff = fg === 'default' || fg === 'off'
   const mode = settingValue('upscaler_mode')
   const fps = settingValue('frame_rate')
+  const city = settingValue('city_smoothness')
+  if (city !== 'default' && city !== 'off' && !fgOff && mode === 'balanced') return 'city-smooth'
   if (fgOff && (mode === 'performance' || mode === 'balanced')) return 'competitive'
   if (
     config.launch.console === 'series-x' &&
@@ -1482,6 +1485,73 @@ function detectActivePlayProfile(engine: ProfileEngine): PlayProfileId | null {
   }
   if (!fgOff && mode === 'balanced' && (fps === '60' || fps === 'default')) return 'balanced'
   return null
+}
+
+function renderProtonDeckCard(): string {
+  if (!isLinuxHost()) return ''
+  const selectedPath = config.paths.protonPath || protons[0]?.path || ''
+  const active = protons.find(p => p.path === selectedPath)
+  const activeName = active?.name ?? (selectedPath ? baseName(selectedPath) : 'Auto-detect')
+  const badgeHtml = active
+    ? active.fsr4Capable
+      ? `<span class="fefp-proton-badge is-fsr4">FSR 4 Ready${active.recommended ? ' · Recommended' : ''}</span>`
+      : `<span class="fefp-proton-badge is-warn">Legacy Proton (No FSR 4)</span>`
+    : `<span class="fefp-proton-badge">${esc(activeName)}</span>`
+  const optionsHtml = protons.length
+    ? [
+        ...protons.map(
+          p =>
+            `<option value="${esc(p.path)}"${selectedPath === p.path ? ' selected' : ''}>${esc(
+              p.name + (p.fsr4Capable ? ' · FSR 4' : '') + (p.recommended ? ' ★' : ''),
+            )}</option>`,
+        ),
+        ...(selectedPath && !active
+          ? [`<option value="${esc(selectedPath)}" selected>${esc(baseName(selectedPath))} (Custom)</option>`]
+          : []),
+      ].join('')
+    : `<option value="${esc(selectedPath)}">${esc(selectedPath ? baseName(selectedPath) : 'No Proton found — click Browse')}</option>`
+
+  return `
+    <div class="fefp-proton-card" aria-label="Proton runner selector">
+      <div class="fefp-proton-head">
+        <span class="fefp-proton-title">Proton Runner ${badgeHtml}</span>
+        <div class="fefp-utils-actions">
+          <button type="button" class="btn sm ghost" data-action="rescan-protons" title="Rescan installed Proton versions">${icons.refresh}<span>Rescan</span></button>
+          <button type="button" class="btn sm" data-pick="protonPath" title="Choose custom Proton folder">${icons.folder}<span>Browse</span></button>
+        </div>
+      </div>
+      <div class="fefp-proton-row">
+        <div class="select-wrap">
+          <select id="hero-proton-select" class="select-native" data-path="protonPath">
+            ${optionsHtml}
+          </select>
+          <span class="select-chevron">${icons.chevron}</span>
+        </div>
+      </div>
+      ${active?.warning ? `<p class="fefp-proton-warn">${esc(active.warning)}</p>` : ''}
+    </div>`
+}
+
+function renderQuickUtilsCard(): string {
+  const ids = isLinuxHost() ? ['sdl3', 'fsr', 'd4r', 'xess'] : ['sdl3', 'fsr', 'dlss', 'xess']
+  const rtDots = ids
+    .map(id => {
+      const pkg = packages.find(p => p.id === id)
+      const ok = pkg?.status === 'Verified'
+      const label = id === 'sdl3' ? 'SDL3' : id.toUpperCase()
+      return `<button type="button" class="fefp-rt-chip${ok ? ' is-ok' : ''}" data-tab="Runtimes" title="${esc(pkg?.status ?? 'Check runtimes')}">
+        <span class="dot ${ok ? 'ok' : 'hollow'}"></span><span>${label}</span>
+      </button>`
+    })
+    .join('')
+  return `
+    <div class="fefp-utils-card" aria-label="FEFP Quick Utilities">
+      <div class="fefp-rt-dots">${rtDots}</div>
+      <div class="fefp-utils-actions">
+        <button type="button" class="btn sm" data-action="clear-shader-cache" title="Clear compiled shader cache (useful after Mesa updates)">${icons.refresh}<span>Clear Cache</span></button>
+        <button type="button" class="btn sm" data-action="open-logs" title="Open FEFP logs folder">${icons.folder}<span>Logs</span></button>
+      </div>
+    </div>`
 }
 
 function renderFefpHeroInner(): string {
@@ -1552,11 +1622,11 @@ function renderFefpHeroInner(): string {
         </div>
         <div class="fefp-stage-identity">
           <div class="fefp-hero-eyebrow">
-            <span>FEFP v${esc(boot?.appVersion ?? '1.0.1')}</span>
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.2')}</span>
             <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
           </div>
           <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
-          <p class="fefp-hero-sub">${esc(gpuShort)}${vram ? ` · ${esc(vram)}` : ''}</p>
+          <p class="fefp-hero-sub">${esc(gpuShort)}${vram ? ` · ${esc(vram)}` : ''}${hardware?.logicalCores ? ` · ${hardware.logicalCores}T CPU` : ''}</p>
         </div>
       </div>
 
@@ -1576,6 +1646,8 @@ function renderFefpHeroInner(): string {
         </button>
       </div>
     </div>
+
+    ${renderProtonDeckCard()}
 
     <div class="fefp-profiles-card">
       <div class="fefp-profiles-head">
@@ -1609,6 +1681,11 @@ function renderFefpHeroInner(): string {
           <span class="fefp-profile-dot is-pearl"></span>
           <strong>Max Fidelity</strong>
           <small>${esc(fidSub)}</small>
+        </button>
+        <button type="button" class="fefp-profile-btn" data-play-profile="city-smooth" aria-pressed="${activeProfile === 'city-smooth'}">
+          <span class="fefp-profile-dot is-gold"></span>
+          <strong>City 60 Smooth</strong>
+          <small>6-Core Guard · 45fps Auto Crowd</small>
         </button>
       </div>
     </div>`
@@ -1656,11 +1733,23 @@ function applyPlayProfile(profile: PlayProfileId): void {
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
+    pendingSettingWrites.city_smoothness = 'off'
     if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
     else pendingSettingWrites.reflex = 'on'
     Object.assign(values, pendingSettingWrites)
     if (launchDirty) void saveConfig().catch(() => undefined)
     void flushSettingWrites(`Balanced (${engineTag})`)
+  } else if (profile === 'city-smooth') {
+    pendingSettingWrites.upscaler_mode = 'balanced'
+    pendingSettingWrites.frame_generation = '2x'
+    pendingSettingWrites.frame_generator = targetGen
+    pendingSettingWrites.frame_rate = '60'
+    pendingSettingWrites.city_smoothness = '45fps'
+    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+    else pendingSettingWrites.reflex = 'on'
+    Object.assign(values, pendingSettingWrites)
+    if (launchDirty) void saveConfig().catch(() => undefined)
+    void flushSettingWrites(`City 60 Smooth (${engineTag})`)
   } else {
     if (config.launch.console !== 'series-x') {
       config.launch.console = 'series-x'
@@ -1670,6 +1759,7 @@ function applyPlayProfile(profile: PlayProfileId): void {
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
+    pendingSettingWrites.city_smoothness = 'off'
     pendingSettingWrites.texture_detail = 'default'
     if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
     else pendingSettingWrites.reflex = 'on'
@@ -1718,6 +1808,8 @@ function renderFactsBarInner(): string {
 function updateFactsBar(): void {
   const bar = el('play-facts')
   if (bar) bar.innerHTML = renderFactsBarInner()
+  const utils = el('fefp-utils-wrap')
+  if (utils) utils.innerHTML = renderQuickUtilsCard()
 }
 
 function renderPlay(): string {
@@ -1774,6 +1866,7 @@ function renderPlay(): string {
 
       <section class="fefp-bento-right" aria-label="${tx('Quick graphics settings')}">
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
+        <div id="fefp-utils-wrap" style="margin-top:14px;">${renderQuickUtilsCard()}</div>
       </section>
     </div>`
 }
@@ -2380,7 +2473,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">FEFP Updates</span>
             </div>
-            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.1')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.2')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
@@ -4245,6 +4338,32 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'close-palette':
       setPaletteOpen(false)
       break
+    case 'open-about': {
+      const m = el('about-modal')
+      if (m) m.hidden = false
+      break
+    }
+    case 'close-about': {
+      const m = el('about-modal')
+      if (m) m.hidden = true
+      break
+    }
+    case 'rescan-protons': {
+      protons = await invoke<ProtonInstall[]>('list_protons').catch(() => [])
+      updateFefpHeroDeck()
+      if (tab === 'Settings' && settingsTab === 'game') drawSettingsTabContent()
+      setNotice(`Found ${protons.length} Proton installation${protons.length === 1 ? '' : 's'}.`)
+      break
+    }
+    case 'clear-shader-cache': {
+      if (isBusyProcess()) {
+        setNotice('Stop the game before clearing the shader cache.', true)
+        break
+      }
+      const removed = await invoke<number>('clear_shader_cache', { cacheDir: config.paths.cacheDir })
+      setNotice(`Cleared ${removed} shader cache ${removed === 1 ? 'entry' : 'entries'}.`)
+      break
+    }
     case 'win-min':
       await getCurrentWindow().minimize()
       break
@@ -4438,7 +4557,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '1.0.1'
+  const version = boot?.appVersion || '1.0.2'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -4564,6 +4683,10 @@ function wireEvents(): void {
 
     if (target.id === 'drawer-backdrop') {
       setPaletteOpen(false)
+      return
+    }
+    if (target.id === 'about-modal') {
+      target.hidden = true
       return
     }
 
@@ -5028,8 +5151,11 @@ function mountShell(): void {
       <div class="fefp-ribbon" aria-hidden="true"></div>
       <header class="fefp-header" data-tauri-drag-region>
         <div class="fefp-brand" data-tauri-drag-region aria-label="FEFP">
-          <img class="fefp-brand-img" src="${fefpIconUrl}" alt="FEFP" width="30" height="30" data-tauri-drag-region>
-          <span class="fefp-brand-word" data-tauri-drag-region>FEFP</span>
+          <img class="fefp-brand-img" src="${fefpIconUrl}" alt="FEFP" width="32" height="32" data-tauri-drag-region>
+          <div class="fefp-brand-stack" data-tauri-drag-region>
+            <span class="fefp-brand-word" data-tauri-drag-region>FEFP</span>
+            <span class="fefp-brand-sub" data-tauri-drag-region>SUMUD EDITION</span>
+          </div>
         </div>
 
         <nav class="fefp-nav" role="tablist" aria-orientation="horizontal" aria-label="${tx('Primary views')}">
@@ -5054,8 +5180,11 @@ function mountShell(): void {
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             ${icons.refresh}
-            <span class="rail-update-ver">v1.0.1</span>
+            <span class="rail-update-ver">v1.0.2</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
+          </button>
+          <button type="button" class="fefp-icon-btn" data-action="open-about" title="About FEFP &amp; GPL-3.0 License" aria-label="About FEFP">
+            ${icons.info}
           </button>
           <button type="button" class="fefp-icon-btn" data-action="open-palette" title="${tx('Palette Studio')}" aria-label="${tx('Palette Studio')}">
             ${icons.palette}
@@ -5115,7 +5244,26 @@ function mountShell(): void {
         <button type="button" class="btn sm" id="palette-reset-btn" data-action="palette-reset">${tx('Reset')}</button>
         <button type="button" class="btn sm primary" data-action="palette-copy">${icons.copy}<span>${tx('Copy CSS Tokens')}</span></button>
       </div>
-    </aside>`
+    </aside>
+
+    <div class="fefp-modal-backdrop" id="about-modal" role="dialog" aria-modal="true" aria-label="About FEFP" hidden>
+      <div class="fefp-modal">
+        <div class="fefp-ribbon" aria-hidden="true"></div>
+        <div class="fefp-modal-head">
+          <h2>FEFP — Sumud Edition</h2>
+          <button type="button" class="btn sm icon-only ghost" data-action="close-about" aria-label="Close">${icons.close}</button>
+        </div>
+        <div class="fefp-modal-body">
+          <p><strong>Free software under GNU GPL-3.0-or-later.</strong> Comes with absolutely no warranty. You are free to inspect, modify, and redistribute the full source code at <strong>github.com/atrawgn/FEFP</strong>.</p>
+          <p><strong>Modified derivative &amp; credits:</strong> Built on top of <strong>skuza-oss/vodka</strong>, <strong>Mhyster</strong>'s Linux/AMD RADV port, <strong>countervolts/d4r</strong>, <strong>recompdev/Tequila</strong>, <strong>VIctory</strong>, <strong>XCL</strong>, <strong>Darner</strong>, and the open-source larp community.</p>
+          <p><strong>No proprietary assets shipped:</strong> FEFP contains no game files, copyrighted assets, or third-party upscaler SDK binaries. Users supply their own game installation and install runtimes locally.</p>
+        </div>
+        <div class="fefp-modal-foot">
+          <button type="button" class="btn sm" data-action="open-link" data-link="github">GitHub Repo</button>
+          <button type="button" class="btn sm primary" data-action="close-about">Done</button>
+        </div>
+      </div>
+    </div>`
 }
 
 async function changeLanguage(value: string): Promise<void> {
