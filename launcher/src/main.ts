@@ -1622,7 +1622,7 @@ function renderFefpHeroInner(): string {
         </div>
         <div class="fefp-stage-identity">
           <div class="fefp-hero-eyebrow">
-            <span>FEFP v${esc(boot?.appVersion ?? '1.0.3')}</span>
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.4')}</span>
             <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
           </div>
           <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
@@ -2473,7 +2473,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">FEFP Updates</span>
             </div>
-            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.3')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.4')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
@@ -4557,7 +4557,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '1.0.3'
+  const version = boot?.appVersion || '1.0.4'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -5065,14 +5065,15 @@ function wireEvents(): void {
  * ============================================================================ */
 
 /* ============================================================================
- * UI Scale: the whole page zooms with the window (like a console launcher), so a
- * maximized window on a big screen gets bigger type and controls instead of empty
- * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
+ * UI Scale: keep crisp 1:1 desktop density in Auto mode (never magnifying the
+ * UI on large or maximized monitors; only scaling down gently on tiny windows).
+ * Users can still pick a fixed zoom (85%–130%) in Settings -> Appearance.
  * ============================================================================ */
 
 const UI_SCALE_KEY = 'fefp.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
-  ['auto', 'Auto'],
+  ['auto', 'Auto (100%)'],
+  ['0.85', '85%'],
   ['0.9', '90%'],
   ['1', '100%'],
   ['1.15', '115%'],
@@ -5101,8 +5102,11 @@ async function autoUiZoom(): Promise<number> {
   try {
     const win = getCurrentWindow()
     const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()])
-    const fit = Math.min(size.width / factor / 1040, size.height / factor / 700)
-    return Math.min(1.5, Math.max(0.85, Math.round(fit * 20) / 20))
+    const logicalW = size.width / factor
+    const logicalH = size.height / factor
+    // Only shrink slightly on unusually small windows; never magnify past 100%.
+    const fit = Math.min(logicalW / 960, logicalH / 600)
+    return Math.min(1.0, Math.max(0.85, Math.round(fit * 20) / 20))
   } catch {
     return 1
   }
@@ -5180,7 +5184,7 @@ function mountShell(): void {
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             ${icons.refresh}
-            <span class="rail-update-ver">v1.0.3</span>
+            <span class="rail-update-ver">v1.0.4</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <button type="button" class="fefp-icon-btn" data-action="open-about" title="About FEFP &amp; GPL-3.0 License" aria-label="About FEFP">

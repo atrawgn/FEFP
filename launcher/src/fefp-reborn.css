@@ -1,8 +1,8 @@
 /* ============================================================================
- * FEFP Reborn UI — Original Sumud Command-Deck Design System
- * Distinct from upstream VODKA: top pill navigation, keffiyeh-etched hero stage,
- * front-and-center Proton Runner deck, 4-profile matrix, quick utilities bar,
- * and GPL-3.0 About modal. Respects all 14 Palette Studio tokens.
+ * FEFP Reborn UI — Compact Desktop Sumud Command-Deck Design System
+ * Crisp 12px desktop density (Steam / Linear / Prism proportions), top pill
+ * navigation, keffiyeh-etched hero stage, Proton Runner deck, 4-profile matrix,
+ * quick utilities bar, and GPL-3.0 About modal. Respects all 14 Palette tokens.
  * ============================================================================ */
 
 :root {
@@ -11,21 +11,111 @@
   --sumud-chalk: #f4f1ea;
   --fefp-glass: color-mix(in srgb, var(--surface) 86%, transparent);
   --fefp-glass-hi: color-mix(in srgb, var(--surface-hover) 92%, transparent);
-  --fefp-rim: color-mix(in srgb, var(--fg) 11%, transparent);
-  --fefp-rim-strong: color-mix(in srgb, var(--fg) 20%, transparent);
+  --fefp-rim: color-mix(in srgb, var(--fg) 10%, transparent);
+  --fefp-rim-strong: color-mix(in srgb, var(--fg) 18%, transparent);
+  --topbar-height: 42px;
+  --footer-height: 30px;
 }
 
-/* Sumud architectural backdrop — ambient crimson & emerald atmospheric glow */
+/* Global compact desktop scale — overrides oversized upstream defaults */
+html,
+body {
+  font-size: 12px !important;
+  line-height: 1.42 !important;
+}
+
+svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Compact page & scroll shells across all tabs */
+.shell-main,
+.content-scroll,
+.view-scroll {
+  padding: 10px 16px 10px !important;
+}
+
+.page-head h1,
+.view-title,
+h1 {
+  font-size: 18px !important;
+  line-height: 1.18 !important;
+}
+
+.page-head p,
+.view-sub,
+.section-sub {
+  font-size: 11.5px !important;
+}
+
+.setting-row,
+.pref-row,
+.control-row,
+.quick-row {
+  min-height: 34px !important;
+  padding-block: 5px !important;
+  gap: 8px !important;
+}
+
+.setting-label,
+.control-label,
+.quick-label,
+label {
+  font-size: 11.5px !important;
+}
+
+.setting-desc,
+.control-desc,
+.field-hint {
+  font-size: 10.5px !important;
+  line-height: 1.35 !important;
+}
+
+.btn,
+.button,
+button.ghost,
+button.secondary,
+button.primary,
+.select-wrap select,
+input[type="text"],
+input[type="number"],
+input[type="search"] {
+  min-height: 27px;
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-radius: 7px;
+}
+
+.segmented,
+.seg-group {
+  gap: 3px !important;
+  padding: 2px !important;
+  border-radius: 8px !important;
+}
+
+.segmented button,
+.seg-group button,
+.seg-btn {
+  height: 25px !important;
+  min-height: 25px !important;
+  padding: 0 9px !important;
+  font-size: 11px !important;
+  border-radius: 6px !important;
+}
+
+/* Sumud architectural backdrop — subtle ambient crimson & emerald glow */
 .app-frame {
   background:
-    radial-gradient(620px 320px at 8% 0%, color-mix(in srgb, var(--sumud-crimson) 13%, transparent), transparent 65%),
-    radial-gradient(680px 360px at 92% 4%, color-mix(in srgb, var(--sumud-emerald) 12%, transparent), transparent 68%),
+    radial-gradient(520px 260px at 8% 0%, color-mix(in srgb, var(--sumud-crimson) 11%, transparent), transparent 64%),
+    radial-gradient(560px 280px at 92% 4%, color-mix(in srgb, var(--sumud-emerald) 10%, transparent), transparent 66%),
     var(--bg);
 }
 
-/* Top tricolor Sumud architectural stripe */
+/* Top tricolor Sumud hairline stripe */
 .fefp-ribbon {
-  height: 3px;
+  height: 2px;
   background: linear-gradient(
     90deg,
     var(--sumud-crimson) 0%,
@@ -35,78 +125,81 @@
     var(--sumud-emerald) 64%,
     var(--sumud-emerald) 100%
   );
-  opacity: 0.92;
+  opacity: 0.9;
 }
 
-/* Sleek glass top command header */
+/* Sleek compact glass top command header */
 .fefp-header {
-  height: 54px;
-  padding: 0 14px 0 18px;
-  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  height: 42px;
+  padding: 0 12px 0 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--fefp-rim);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .fefp-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .fefp-brand-img {
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--fefp-rim);
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 6px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--fefp-rim);
 }
 
 .fefp-brand-stack {
   display: flex;
   flex-direction: column;
-  line-height: 1.05;
+  line-height: 1.04;
 }
 
 .fefp-brand-word {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 900;
   letter-spacing: 0.14em;
   color: var(--fg);
 }
 
 .fefp-brand-sub {
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--sumud-emerald);
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
-/* Floating pill navigation bar */
+/* Floating compact pill navigation bar */
 .fefp-nav {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--bg) 75%, transparent);
   border: 1px solid var(--fefp-rim);
 }
 
 .fefp-nav .nav-item {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--fg-muted);
   background: transparent;
   border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
@@ -123,18 +216,20 @@
     color-mix(in srgb, var(--accent) 9%, var(--surface))
   );
   border-color: color-mix(in srgb, var(--accent) 45%, var(--fefp-rim));
-  box-shadow: 0 1px 8px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-/* Editorial asymmetric dashboard grid */
+/* Compact asymmetric dashboard bento grid */
 .fefp-bento {
   display: grid;
-  grid-template-columns: minmax(0, 1.32fr) minmax(300px, 0.92fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.28fr) minmax(270px, 0.94fr);
+  gap: 12px;
   align-items: start;
+  max-width: 1120px;
+  margin: 0 auto;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 820px) {
   .fefp-bento {
     grid-template-columns: 1fr;
   }
@@ -143,52 +238,124 @@
 .fefp-bento-left {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .fefp-bento-right {
   background: var(--fefp-glass);
   border: 1px solid var(--fefp-rim);
-  border-radius: 16px;
-  padding: 16px 18px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  border-radius: 12px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
-/* Sumud Keffiyeh-Etched Hero Command Stage */
+/* Compact Quick-Graphics Tiles inside right bento panel */
+.fefp-tile-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fefp-tile {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  border: 1px solid var(--fefp-rim);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fefp-tile-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fefp-tile-tag {
+  display: inline-block;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sumud-emerald);
+  margin-right: 6px;
+}
+
+.fefp-tile-title {
+  display: inline;
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.fefp-tile-hint {
+  font-size: 10px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 52%;
+}
+
+.fefp-tile-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fefp-tile-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.fefp-tile-controls .select-wrap {
+  min-width: 110px;
+}
+
+.fefp-tile-controls .select-native {
+  height: 26px !important;
+  font-size: 11px !important;
+  padding: 0 24px 0 8px !important;
+}
+
+/* Sumud Keffiyeh-Etched Hero Command Stage (compact desktop scale) */
 .fefp-stage-card {
   position: relative;
   overflow: hidden;
-  border-radius: 18px;
-  padding: 20px 22px 18px;
+  border-radius: 12px;
+  padding: 14px 16px 13px;
   background:
-    linear-gradient(135deg, color-mix(in srgb, var(--sumud-crimson) 11%, var(--surface)) 0%, var(--surface) 48%, color-mix(in srgb, var(--sumud-emerald) 10%, var(--surface)) 100%);
+    linear-gradient(135deg, color-mix(in srgb, var(--sumud-crimson) 10%, var(--surface)) 0%, var(--surface) 48%, color-mix(in srgb, var(--sumud-emerald) 9%, var(--surface)) 100%);
   border: 1px solid var(--fefp-rim-strong);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-/* Subtle Palestinian keffiyeh diamond weave on the right of the Hero card */
 .fefp-stage-card::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.065;
+  opacity: 0.055;
   background-image:
     linear-gradient(45deg, var(--fg) 1px, transparent 1px),
     linear-gradient(-45deg, var(--fg) 1px, transparent 1px);
-  background-size: 18px 18px;
-  mask-image: linear-gradient(105deg, transparent 25%, #000 85%);
-  -webkit-mask-image: linear-gradient(105deg, transparent 25%, #000 85%);
+  background-size: 14px 14px;
+  mask-image: linear-gradient(105deg, transparent 28%, #000 88%);
+  -webkit-mask-image: linear-gradient(105deg, transparent 28%, #000 88%);
 }
 
-/* Left bold crimson vertical accent bar */
 .fefp-stage-card::after {
   content: "";
   position: absolute;
   left: 0;
-  top: 16px;
-  bottom: 16px;
-  width: 3px;
+  top: 12px;
+  bottom: 12px;
+  width: 2.5px;
   border-radius: 0 3px 3px 0;
   background: linear-gradient(180deg, var(--sumud-crimson), var(--sumud-emerald));
 }
@@ -197,24 +364,24 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 14px;
+  gap: 12px;
+  margin-bottom: 10px;
 }
 
 .fefp-stage-emblem-wrap {
-  width: 68px;
-  height: 68px;
-  border-radius: 16px;
-  padding: 2px;
-  background: linear-gradient(135deg, var(--sumud-crimson), color-mix(in srgb, var(--fg) 25%, transparent), var(--sumud-emerald));
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  padding: 1.5px;
+  background: linear-gradient(135deg, var(--sumud-crimson), color-mix(in srgb, var(--fg) 22%, transparent), var(--sumud-emerald));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
   flex-shrink: 0;
 }
 
 .fefp-stage-emblem {
   width: 100%;
   height: 100%;
-  border-radius: 14px;
+  border-radius: 10px;
   display: block;
   object-fit: cover;
 }
@@ -222,8 +389,8 @@
 .fefp-hero-eyebrow {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -231,9 +398,9 @@
 }
 
 .fefp-badge-live {
-  padding: 2px 8px;
+  padding: 1.5px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: #fff;
@@ -242,16 +409,16 @@
 }
 
 .fefp-hero-title {
-  margin: 3px 0 2px;
-  font-size: 24px;
-  font-weight: 850;
-  letter-spacing: -0.02em;
+  margin: 2px 0 1px;
+  font-size: 17px !important;
+  font-weight: 800;
+  letter-spacing: -0.015em;
   color: var(--fg);
 }
 
 .fefp-hero-sub {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   font-family: var(--font-mono, monospace);
 }
@@ -260,15 +427,15 @@
   position: relative;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 16px;
+  gap: 5px;
+  margin-bottom: 11px;
 }
 
 .fefp-pill {
-  padding: 4px 10px;
+  padding: 2.5px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 10.5px;
+  font-weight: 600;
   background: color-mix(in srgb, var(--bg) 68%, transparent);
   border: 1px solid var(--fefp-rim);
   color: var(--fg);
@@ -276,40 +443,41 @@
 
 .fefp-pill.is-accent {
   border-color: color-mix(in srgb, var(--sumud-crimson) 55%, var(--fefp-rim));
-  background: color-mix(in srgb, var(--sumud-crimson) 18%, var(--bg));
+  background: color-mix(in srgb, var(--sumud-crimson) 16%, var(--bg));
 }
 
 .fefp-pill.is-ok {
   border-color: color-mix(in srgb, var(--sumud-emerald) 55%, var(--fefp-rim));
-  background: color-mix(in srgb, var(--sumud-emerald) 18%, var(--bg));
+  background: color-mix(in srgb, var(--sumud-emerald) 16%, var(--bg));
 }
 
 .fefp-stage-actions {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .fefp-launch-cta {
   flex: 1;
-  height: 46px;
-  border-radius: 12px;
-  font-size: 15px;
+  height: 35px !important;
+  min-height: 35px !important;
+  border-radius: 8px !important;
+  font-size: 12.5px !important;
   font-weight: 800;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   background: linear-gradient(135deg, var(--sumud-crimson) 0%, color-mix(in srgb, var(--sumud-crimson) 72%, #8b0012) 100%);
   color: #ffffff;
   border: 1px solid color-mix(in srgb, var(--sumud-crimson) 60%, #fff);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--sumud-crimson) 32%, transparent);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--sumud-crimson) 28%, transparent);
   transition: transform 120ms var(--ease), filter 120ms var(--ease), box-shadow 120ms var(--ease);
 }
 
 .fefp-launch-cta:hover:not(:disabled) {
   transform: translateY(-1px);
   filter: brightness(1.08);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--sumud-crimson) 44%, transparent);
+  box-shadow: 0 7px 20px color-mix(in srgb, var(--sumud-crimson) 40%, transparent);
 }
 
 .fefp-launch-cta.is-running {
@@ -319,37 +487,39 @@
 }
 
 .fefp-shaders-btn {
-  height: 46px;
-  padding: 0 16px;
-  border-radius: 12px;
+  height: 35px !important;
+  min-height: 35px !important;
+  padding: 0 12px !important;
+  border-radius: 8px !important;
+  font-size: 11.5px !important;
   font-weight: 700;
   background: color-mix(in srgb, var(--bg) 68%, transparent);
   border: 1px solid var(--fefp-rim-strong);
 }
 
-/* Front-and-center Proton Runner Deck */
+/* Compact Proton Runner Deck */
 .fefp-proton-card {
-  border-radius: 15px;
-  padding: 13px 16px;
+  border-radius: 11px;
+  padding: 10px 12px;
   background: var(--fefp-glass);
   border: 1px solid var(--fefp-rim);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 6px;
 }
 
 .fefp-proton-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .fefp-proton-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -357,46 +527,51 @@
 }
 
 .fefp-proton-badge {
-  padding: 2px 8px;
+  padding: 1.5px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   text-transform: none;
 }
 
 .fefp-proton-badge.is-fsr4 {
-  background: color-mix(in srgb, var(--sumud-emerald) 22%, transparent);
+  background: color-mix(in srgb, var(--sumud-emerald) 20%, transparent);
   color: color-mix(in srgb, var(--sumud-emerald) 55%, var(--fg));
-  border: 1px solid color-mix(in srgb, var(--sumud-emerald) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sumud-emerald) 48%, transparent);
 }
 
 .fefp-proton-badge.is-warn {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
   color: var(--warn);
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
 }
 
 .fefp-proton-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .fefp-proton-row .select-wrap {
   flex: 1;
 }
 
+.fefp-proton-row select {
+  height: 28px !important;
+  font-size: 11.5px !important;
+}
+
 .fefp-proton-warn {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--warn);
 }
 
-/* 4-Card Profile Matrix */
+/* Compact 4-Card Profile Matrix */
 .fefp-profiles-card {
-  border-radius: 16px;
-  padding: 14px 16px 16px;
+  border-radius: 11px;
+  padding: 10px 12px 11px;
   background: var(--fefp-glass);
   border: 1px solid var(--fefp-rim);
 }
@@ -404,19 +579,30 @@
 .fefp-profile-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
+  gap: 7px;
 }
 
 .fefp-profile-btn {
   text-align: left;
-  padding: 11px 13px;
-  border-radius: 12px;
+  padding: 8px 10px !important;
+  height: auto !important;
+  border-radius: 9px !important;
   background: color-mix(in srgb, var(--bg) 62%, transparent);
   border: 1px solid var(--fefp-rim);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 120ms var(--ease);
+}
+
+.fefp-profile-btn strong,
+.fefp-profile-btn .profile-name {
+  font-size: 11.5px;
+}
+
+.fefp-profile-btn span,
+.fefp-profile-btn .profile-meta {
+  font-size: 10px;
 }
 
 .fefp-profile-btn:hover {
@@ -437,36 +623,39 @@
 
 /* Quick Utilities & Runtime Health Strip */
 .fefp-utils-card {
-  border-radius: 15px;
-  padding: 12px 15px;
-  background: var(--fefp-glass);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
   border: 1px solid var(--fefp-rim);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .fefp-utils-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 5px;
 }
 
 .fefp-rt-dots {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .fefp-rt-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
+  gap: 4px;
+  padding: 2px 7px;
+  height: 22px !important;
+  min-height: 22px !important;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10px !important;
   font-weight: 700;
   background: color-mix(in srgb, var(--bg) 70%, transparent);
   border: 1px solid var(--fefp-rim);
@@ -479,6 +668,15 @@
   border-color: color-mix(in srgb, var(--sumud-emerald) 45%, var(--fefp-rim));
 }
 
+/* Compact status bar */
+.status-footer,
+.shell-footer {
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 14px !important;
+  font-size: 10.5px !important;
+}
+
 /* About & GPL-3.0 Legal Modal */
 .fefp-modal-backdrop {
   position: fixed;
@@ -489,7 +687,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px;
 }
 
 .fefp-modal-backdrop[hidden] {
@@ -497,16 +695,16 @@
 }
 
 .fefp-modal {
-  width: min(540px, 100%);
-  border-radius: 18px;
+  width: min(480px, 100%);
+  border-radius: 14px;
   overflow: hidden;
   background: var(--bg-elevated);
   border: 1px solid var(--fefp-rim-strong);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.55);
 }
 
 .fefp-modal-head {
-  padding: 16px 20px;
+  padding: 12px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -515,18 +713,18 @@
 
 .fefp-modal-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 800;
 }
 
 .fefp-modal-body {
-  padding: 18px 20px;
-  font-size: 13px;
-  line-height: 1.6;
+  padding: 14px 16px;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--fg-muted);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .fefp-modal-body strong {
@@ -534,9 +732,9 @@
 }
 
 .fefp-modal-foot {
-  padding: 12px 20px;
+  padding: 10px 16px;
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   border-top: 1px solid var(--fefp-rim);
 }

@@ -1517,14 +1517,13 @@ fn progress() {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown_splash: Option<(u64, u64, u64)> = None;
         let mut shown_top: Option<(u64, u64)> = None;
-        let started_at = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(120));
             let waiting = WAITING.load(Ordering::Relaxed);
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
+            let resident = KEPT_COMPUTE.load(Ordering::Relaxed) + KEPT_PRELOADED.load(Ordering::Relaxed);
             let hold = HOLD.load(Ordering::Relaxed);
             let at_phases = AT_PHASES.load(Ordering::Relaxed);
             let compiling_gate = hold || at_phases;
@@ -1548,10 +1547,9 @@ fn progress() {
                     super::shed_dxil();
                 }
                 if !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) {
+                    crate::overlay::boot::set_progress(made, made, resident);
+                    crate::overlay::boot::mark_ready();
                     batch_from = FINISHED.load(Ordering::Relaxed);
-                    if shown_splash.take().is_some() {
-                        crate::overlay::hide_splash();
-                    }
                     if shown_top.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -1560,20 +1558,13 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if !hide_banner && compiling_gate {
+            if compiling_gate && crate::overlay::boot::enabled() {
+                crate::overlay::boot::set_progress(made, of, resident);
                 if shown_top.take().is_some() {
                     crate::overlay::hide_top();
                 }
-                let secs = started_at.elapsed().as_secs();
-                if shown_splash != Some((made, of, secs)) {
-                    shown_splash = Some((made, of, secs));
-                    crate::overlay::show_splash(startup_landing_panel(made, of, started_at.elapsed(), at_phases));
-                }
             } else {
-                if shown_splash.take().is_some() {
-                    crate::overlay::hide_splash();
-                }
-                let visible = !hide_banner && !startup_only && of >= SHOWN_FROM;
+                let visible = !hide_banner && (!startup_only || compiling_gate) && (compiling_gate || of >= SHOWN_FROM);
                 if visible && shown_top != Some((made, of)) {
                     shown_top = Some((made, of));
                     crate::overlay::show_at_top(progress_panel(made, of));
@@ -1586,126 +1577,8 @@ fn progress() {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         HOLD.store(false, Ordering::Relaxed);
+        crate::overlay::boot::mark_ready();
         AVAILABLE.notify_all();
-    }
-}
-
-/// Fullscreen Palestinian Sumud-inspired startup landing screen shown while
-/// all GPU shader pipelines & cached PSOs compile/load into RAM before play.
-fn startup_landing_panel(made: u64, of: u64, elapsed: Duration, at_phases: bool) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 62;
-    const CRIMSON: [u8; 3] = [0xce, 0x11, 0x26];
-    const EMERALD: [u8; 3] = [0x00, 0x7a, 0x3d];
-    const CHALK: [u8; 3] = [0xf5, 0xf2, 0xeb];
-    const GOLD: [u8; 3] = [0xf5, 0x9e, 0x0b];
-
-    let pct = if of == 0 { 100u64 } else { (made.saturating_mul(100) / of).min(100) };
-    let filled = if of == 0 { u16::MAX } else { (made.saturating_mul(u64::from(u16::MAX)) / of).min(u64::from(u16::MAX)) as u16 };
-    let spark = if filled > 1024 && filled < u16::MAX { 1024 } else { 0 };
-    let meter_parts = if spark > 0 {
-        vec![(filled - spark, EMERALD), (spark, CRIMSON)]
-    } else {
-        vec![(filled, EMERALD)]
-    };
-
-    let upscaler = crate::dlss::hud_tag().unwrap_or_else(|| "Title Default".to_owned());
-    let fg = if let Some((_, shown)) = crate::xefg::status() {
-        format!("XeSS {shown}x")
-    } else {
-        let each = crate::dlssfg::generated_each();
-        if each > 0 {
-            let kind = match crate::dlssfg::running() {
-                Some(crate::dlssfg::Generator::Dlss) if !crate::streamline::active() => "D4R-G",
-                Some(g) => g.name(),
-                None => "FG",
-            };
-            format!("{kind} {}x", each + 1)
-        } else {
-            "Off".to_owned()
-        }
-    };
-    let resident = KEPT_COMPUTE.load(Ordering::Relaxed) + KEPT_PRELOADED.load(Ordering::Relaxed);
-    let stack = format!("Stack: {upscaler}  |  FG: {fg}  |  In RAM: {resident} PSOs");
-    let count = format!("{made} / {of} ({pct}%)");
-    let timing = if made >= 32 && of > made && elapsed.as_secs_f32() > 0.5 {
-        let rate = made as f32 / elapsed.as_secs_f32();
-        let eta = ((of - made) as f32 / rate.max(0.1)).round() as u64;
-        format!("Elapsed {}s  |  ETA ~{}s", elapsed.as_secs(), eta)
-    } else {
-        format!("Elapsed {}s", elapsed.as_secs())
-    };
-    let stage = if of > 0 && made >= of {
-        "All shaders loaded — unlocking game..."
-    } else if at_phases {
-        "Finalizing world render-phase pipelines..."
-    } else {
-        "Preloading & compiling full shader cache into RAM..."
-    };
-    let right_col = |s: &str| COLUMNS.saturating_sub(s.chars().count() as u16);
-
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row { band: Band::Keffiyeh, spans: Vec::new() },
-            Row {
-                band: Band::Head,
-                spans: vec![
-                    Span { column: 0, text: "FEFP".into(), tone: Tone::Heading },
-                    Span { column: 10, text: "SUMUD EDITION".into(), tone: Tone::Rgb(CRIMSON) },
-                    Span { column: right_col("v1.0.3"), text: "v1.0.3".into(), tone: Tone::Dim },
-                ],
-            },
-            Row {
-                band: Band::Plain,
-                spans: vec![Span {
-                    column: 0,
-                    text: "STEADFAST PERFORMANCE · LINUX & AMD RADEON".into(),
-                    tone: Tone::Rgb(CHALK),
-                }],
-            },
-            Row {
-                band: Band::Plain,
-                spans: vec![Span {
-                    column: 0,
-                    text: "FULL CACHE PRELOAD  ·  INPUT LOCKED UNTIL 100%".into(),
-                    tone: Tone::Rgb(GOLD),
-                }],
-            },
-            Row { band: Band::Rule, spans: Vec::new() },
-            Row {
-                band: Band::Plain,
-                spans: vec![Span { column: 0, text: stack, tone: Tone::Text }],
-            },
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: "Full Shader Cache Warmup".into(), tone: Tone::Heading },
-                    Span { column: right_col(&count), text: count, tone: Tone::Rgb(EMERALD) },
-                ],
-            },
-            Row {
-                band: Band::Meter { parts: meter_parts, mark: None, thick: 8 },
-                spans: Vec::new(),
-            },
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: stage.into(), tone: Tone::Dim },
-                    Span { column: right_col(&timing), text: timing, tone: Tone::Value },
-                ],
-            },
-            Row { band: Band::Rule, spans: Vec::new() },
-            Row {
-                band: Band::Plain,
-                spans: vec![Span {
-                    column: 0,
-                    text: "F9 Telemetry HUD  ·  F10 Settings  ·  Alt+Enter Fullscreen".into(),
-                    tone: Tone::Dim,
-                }],
-            },
-            Row { band: Band::Keffiyeh, spans: Vec::new() },
-        ],
     }
 }
 

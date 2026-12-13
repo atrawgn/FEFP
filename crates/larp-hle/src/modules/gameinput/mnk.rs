@@ -74,6 +74,12 @@ pub(crate) fn forget_buttons() {
     LATCHED.store(0, Relaxed);
 }
 
+/// True when any mouse button is latched down (used by the OLED boot screen's
+/// "PRESS ANY BUTTON TO CONTINUE" prompt).
+pub(super) fn any_button_down() -> bool {
+    LATCHED.load(Relaxed) != 0
+}
+
 /// A mouse button's message: its virtual key and whether it went down.
 fn button_message(message: u32, wparam: usize) -> Option<(u8, bool)> {
     Some(match message {
@@ -211,7 +217,7 @@ pub(crate) fn mouse_button_held(vk: u8) -> bool {
     if !is_mouse_button(vk) || MENU_OPEN.load(Relaxed) || crate::mouselook::ui_mode() != UiMode::None {
         return false;
     }
-    if larp_gpu::pipeline::holding_input() || ignored_buttons() & (1 << vk) != 0 {
+    if larp_gpu::pipeline::holding_input() || larp_gpu::overlay::boot::active() || ignored_buttons() & (1 << vk) != 0 {
         return false;
     }
     // SAFETY: plain Win32 query.

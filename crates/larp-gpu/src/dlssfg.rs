@@ -1669,8 +1669,9 @@ impl Presenting {
         let (size, format) = self.window;
         // Copied where it has the window's size, drawn stretched where not.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size;
-        // The layer's panel over the picture, if one shows: its buffer.
-        let mut panel = None;
+        // The layer's panel or OLED boot buffer over the picture: retired after GPU finishes.
+        let mut panel: Vec<ID3D12Resource> = Vec::new();
+        let booting = crate::overlay::boot::active();
         let ran = self.run(host, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1684,27 +1685,38 @@ impl Presenting {
             // SAFETY: an open list of ours, the swap chain's current buffer
             // and textures of ours in their states of rest.
             unsafe {
-                if whole {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                    list.CopyResource(&back, source);
-                }
-                if !whole || !pictures.over.is_empty() {
+                if booting {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                    if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                    crate::overlay::boot::clear_black(host, list, &back);
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    if let Some(buf) = crate::overlay::boot::record(host, list, &back, format, size[0], size[1]) {
+                        panel.push(buf);
                     }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                } else {
+                    if whole {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                        list.CopyResource(&back, source);
+                    }
+                    if !whole || !pictures.over.is_empty() {
+                        to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if !whole {
+                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                        }
+                        for (plane, viewed) in &pictures.over {
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        }
                     }
                 }
                 if crate::overlay::shown() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                    panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
+                    if let Some(mut kept) = crate::overlay::record(host, list, &back, format, size[0], size[1]) {
+                        panel.append(&mut kept);
+                    }
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
         });
-        if let Some(panel) = panel {
+        if !panel.is_empty() {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }

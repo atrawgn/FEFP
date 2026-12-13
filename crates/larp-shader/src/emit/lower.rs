@@ -37,6 +37,18 @@ use super::meshexact::MeshExact;
 
 type Why = &'static str;
 
+/// Round to nearest, breaking ties toward positive infinity without precision
+/// loss on 0.5.next_down() or odd integers between 2^23 and 2^24.
+fn round_rpi(s: &mut Shader, c: usize, a: V) -> V {
+    let down = s.op(c, "unary.f32", Attr::ReadNone, s.t.f32, 27, &[a]);
+    let frac = s.m.bin(c, Bin::Sub, a, down);
+    let half = s.m.f32(0.5f32.to_bits());
+    let up = s.m.cmp(c, pred::OGE, frac, half);
+    let one = s.m.f32(1.0f32.to_bits());
+    let next = s.m.bin(c, Bin::Add, down, one);
+    s.m.select(c, up, next, down)
+}
+
 fn legacy_product(m: &mut Module, block: usize, a: V, b: V, fast: bool) -> V {
     let product = m.bin(block, Bin::Mul, a, b);
     if fast {
@@ -11702,10 +11714,8 @@ impl<'a> Lower<'a> {
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
                 let mut a = f(self, 0)?;
                 if name == "v_cvt_rpi_i32_f32" {
-                    let h = self.s.m.f32(0.5f32.to_bits());
-                    a = self.s.m.bin(c, Bin::Add, a, h);
-                }
-                if name != "v_cvt_i32_f32" && name != "v_cvt_u32_f32" {
+                    a = round_rpi(&mut self.s, c, a);
+                } else if name == "v_cvt_flr_i32_f32" {
                     a = self.unary(27, a);
                 }
                 // D3D's conversions saturate and give 0 for NaN, as the

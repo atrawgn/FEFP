@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -465,7 +465,7 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
     mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
-    let holding = larp_gpu::pipeline::holding_input();
+    let holding = larp_gpu::pipeline::holding_input() || larp_gpu::overlay::boot::active();
     larp_gpu::framewarp::set_menu_locked(taken || holding);
     if taken {
         (PadState::default(), Vec::new())
@@ -505,6 +505,76 @@ fn native_hid_respects_remappers_and_sdl_playstation_devices() {
     assert!(use_native_hid(Mode::Both, &pads, &ps_slots));
     ps_slots[PADS - 1] = true;
     assert!(!use_native_hid(Mode::Both, &pads, &ps_slots));
+}
+
+/// Keys ignored when dismissing the OLED boot screen's "PRESS ANY BUTTON"
+/// prompt (modifiers, window/overlay hotkeys, print-screen).
+fn is_boot_ignored_key(vk: u8) -> bool {
+    matches!(
+        vk,
+        0x10..=0x14 // Shift, Ctrl, Alt, Pause, CapsLock
+            | 0x2C  // PrintScreen
+            | 0x5B..=0x5D // Win, Apps
+            | 0x76..=0x7B // F7..F12 (F9 HUD, F10 menu, F11/F12)
+            | 0x90..=0x91 // NumLock, ScrollLock
+            | 0xA0..=0xA5 // L/R Shift, Ctrl, Alt
+    )
+}
+
+/// Gates startup input while shaders compile and handles the OLED boot screen's
+/// press-to-continue transition (injecting `A` / `Enter` for 180 ms so the game
+/// confirms past its initial sign-in screen automatically).
+fn gate_boot_input(mut pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>, bool) {
+    static WAS_PRESSED: AtomicBool = AtomicBool::new(false);
+    static INJECT_CONFIRM_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+    let pad_pressed = pad.buttons != 0;
+    let alt_held = keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5));
+    let key_pressed = !alt_held && keys.iter().any(|k| !is_boot_ignored_key(k.virtual_key));
+    let mouse_pressed = mnk::any_button_down();
+    let any_continue = pad_pressed || key_pressed || mouse_pressed;
+
+    if larp_gpu::pipeline::holding_input() {
+        WAS_PRESSED.store(any_continue, Ordering::Relaxed);
+        return (PadState::default(), Vec::new(), true);
+    }
+
+    if larp_gpu::overlay::boot::is_ready() {
+        let prev = WAS_PRESSED.swap(any_continue, Ordering::Relaxed);
+        if any_continue && !prev {
+            larp_gpu::overlay::boot::dismiss();
+            mnk::forget_buttons();
+            *INJECT_CONFIRM_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Instant::now() + Duration::from_millis(180));
+        } else {
+            return (PadState::default(), Vec::new(), true);
+        }
+    }
+
+    let injecting = {
+        let mut until = INJECT_CONFIRM_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+        match *until {
+            Some(deadline) if Instant::now() < deadline => true,
+            Some(_) => {
+                *until = None;
+                false
+            }
+            None => false,
+        }
+    };
+    if injecting {
+        pad.buttons |= A;
+        if !keys.iter().any(|k| k.virtual_key == 0x0D) {
+            keys.push(KeyState {
+                scan_code: 0x1C,
+                code_point: 0,
+                virtual_key: 0x0D,
+                dead_key: false,
+            });
+        }
+    }
+
+    (pad, keys, false)
 }
 
 #[repr(C)]
@@ -912,14 +982,17 @@ impl State {
         // One hold decision covers the whole poll. Keep sampling the mouse to
         // track releases, but a menu click must not start the world while
         // the layer compiles pipelines, even on the last poll of the hold.
-        let holding = larp_gpu::pipeline::holding_input();
-        let (pad, keys) = if holding { (PadState::default(), Vec::new()) } else { (pad, keys) };
+        // Once compilation finishes and the OLED boot screen shows
+        // "PRESS ANY BUTTON TO CONTINUE", wait for a fresh press, dismiss the
+        // boot screen, and inject A / Enter briefly so the title advances
+        // straight past its initial sign-in/account screen.
+        let (pad, keys, suppressed) = gate_boot_input(pad, keys);
         // The keyboard's and mouse's presses on the pad: from bindings.ini
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
         let typed = match mnk::sample(&keys) {
-            _ if holding => PadState::default(),
+            _ if suppressed => PadState::default(),
             Some(pad) => pad,
             None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
             None => fallback(&keys),

@@ -14905,58 +14905,68 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-            // Experimental native Frame Warp: runs strictly on the HUDless 3D
-            // scene before `planes::record` and `overlay::record` composite the
-            // HUD/UI unwarped on top.
-            let sl_warped = crate::dlssfg::take_streamline_warped();
-            let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
-                crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
-                    let res = crate::framewarp::record_warp(
-                        self,
-                        list,
-                        texture,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
-                        size,
-                        format,
-                        &fw_in,
-                        false,
-                    );
-                    copy.hold(Box::new(fw_in.depth));
-                    res
-                })
-            } else {
-                None
-            };
-            let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
-            list.CopyResource(&back, copy_src);
-            if let Some(ref w) = sl_warped {
-                copy.hold(Box::new(w.clone()));
-            }
-            if let Some(ref w) = direct_warped {
-                copy.hold(Box::new(w.clone()));
-            }
-            if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
-                    copy.hold(Box::new(inputs));
-                }
-            }
-            if drawn {
+            let booting = crate::overlay::boot::active();
+            let mut boot_buf = None;
+            let capture = if booting {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                for plane in &over {
-                    crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
+                crate::overlay::boot::clear_black(self, list, &back);
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                boot_buf = crate::overlay::boot::record(self, list, &back, format, width, height);
+                None
+            } else {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                // Experimental native Frame Warp: runs strictly on the HUDless 3D
+                // scene before `planes::record` and `overlay::record` composite the
+                // HUD/UI unwarped on top.
+                let sl_warped = crate::dlssfg::take_streamline_warped();
+                let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
+                    crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
+                        let res = crate::framewarp::record_warp(
+                            self,
+                            list,
+                            texture,
+                            D3D12_RESOURCE_STATE_COPY_SOURCE,
+                            size,
+                            format,
+                            &fw_in,
+                            false,
+                        );
+                        copy.hold(Box::new(fw_in.depth));
+                        res
+                    })
+                } else {
+                    None
+                };
+                let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
+                list.CopyResource(&back, copy_src);
+                if let Some(ref w) = sl_warped {
+                    copy.hold(Box::new(w.clone()));
                 }
-            }
-            let capture = crate::capture::wanted(frame)
-                .then(|| {
-                    if drawn && !crate::capture::scene_only() {
-                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                        crate::capture::read_back(&self.device, list, &back)
-                    } else {
-                        crate::capture::read_back(&self.device, list, texture)
+                if let Some(ref w) = direct_warped {
+                    copy.hold(Box::new(w.clone()));
+                }
+                if xefg {
+                    if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                        copy.hold(Box::new(inputs));
                     }
-                })
-                .flatten();
+                }
+                if drawn {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    for plane in &over {
+                        crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
+                    }
+                }
+                crate::capture::wanted(frame)
+                    .then(|| {
+                        if drawn && !crate::capture::scene_only() {
+                            to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                            crate::capture::read_back(&self.device, list, &back)
+                        } else {
+                            crate::capture::read_back(&self.device, list, texture)
+                        }
+                    })
+                    .flatten()
+            };
             // The layer's alpha-blended glass panels over the frame (expects `back` in RENDER_TARGET).
             // When the overlay is hidden, transition directly `state -> PRESENT` below.
             let overlay = if crate::overlay::shown() {
@@ -14991,6 +15001,9 @@ impl Host {
             };
             #[cfg(feature = "diagnostics")]
             crate::passrec::rows_sent(rows, flown);
+            if let Some(buf) = boot_buf {
+                retire(buf);
+            }
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);

@@ -250,7 +250,7 @@ pub(super) fn window_message(mode: UiMode, hwnd: *mut std::ffi::c_void, message:
     if mode == UiMode::None {
         return false;
     }
-    if larp_gpu::pipeline::holding_input() && ignored_while_held(message) {
+    if (larp_gpu::pipeline::holding_input() || larp_gpu::overlay::boot::active()) && ignored_while_held(message) {
         return true;
     }
     let at = ((lparam & 0xffff) as u16 as i16 as i32, ((lparam >> 16) & 0xffff) as u16 as i16 as i32);
