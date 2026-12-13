@@ -1,13 +1,42 @@
-# VODKA — Linux + AMD Radeon Edition
+<div align="center">
+  <img src="launcher/src-tauri/icons/icon.png" alt="FEFP Emblem" width="120" />
+  <h1>FEFP</h1>
+  <p><strong>High-Performance Linux / AMD Radeon &amp; PC Runtime, Command-Deck Launcher, and Live Hardware Telemetry Suite</strong></p>
+  <p>
+    <a href="https://github.com/atrawgn/FEFP/releases/latest">Latest Release</a> ·
+    <a href="#install">Quick Install</a> ·
+    <a href="#whats-new-in-fefp">Features</a> ·
+    <a href="#in-game-hotkeys">Hotkeys</a>
+  </p>
+</div>
 
-Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss/vodka) (synced with **v0.6.3**), built for **AMD RDNA 2 / 3 / 4 GPUs** (tested on **RX 9070 XT**) running **Mesa RADV + GE-Proton11-16+ + `umu-run`**.
+---
 
-> **Disclaimer:** This repository and its releases contain no game files, game code, assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the title and install verified runtimes (`SDL3`, `AMD FidelityFX FSR`) inside the launcher's **Runtimes** tab. Replacement HLSL lives in [`shaders/replace/`](shaders/replace/README.md).
+**FEFP** is a standalone, performance-engineered runtime (`fefp.exe`) and native desktop launcher (`fefp-launcher`) built for **AMD RDNA 2 / 3 / 4 GPUs** (tested on **Radeon RX 9070 / 9070 XT** with **Mesa RADV + GE-Proton11-16+ + `umu-run`**) and PC hardware.
+
+> **Disclaimer:** This repository and its releases contain no game files, game code, assets, saves, caches, or proprietary SDK binaries. Supply your own copy of the title and install verified runtimes (`SDL3`, `AMD FidelityFX FSR`, optional `D4R` / `XeSS`) inside the launcher's **Runtimes** tab. Replacement HLSL lives in [`shaders/replace/`](shaders/replace/README.md).
+
+## What's New in FEFP
+
+- **Original FEFP Command-Deck Launcher (`fefp-launcher`):**
+  - Distinct **Sumud** visual identity (deep obsidian glass, chalk white, brave crimson, heritage emerald) with custom Palette Studio & 13-language UI (including Arabic RTL).
+  - **2-Column Bento Command Dashboard** with embedded Play stage, **3 One-Click Play Profiles** (`Competitive`, `Balanced`, `Max Fidelity`), tactile quick-tune tiles, live hardware/stack readiness pills, **Global Settings Search** (`Ctrl+K`), integrated Runtime Install Console, and built-in SHA-256 auto-updater (`atrawgn/FEFP`).
+  - **Zero-Loss Migration:** Automatically detects and migrates existing configs, saves, Proton prefixes, and downloaded D4R/FSR runtimes so you lose nothing.
+- **Hardware AMD Radeon Anti-Lag 2 + End-to-End Latency Pacing:**
+  - Native `IAmdExtAntiLagApi` COM integration targeting Mesa RADV `VK_AMD_anti_lag` (and AMD Adrenalin on Windows) for minimal input-to-GPU latency, with automatic software JIT pacing fallback and real-time latency measurement.
+- **Pro-Gamer F9 Hardware Telemetry HUD:**
+  - Live Linux/Proton sysfs hardware sensors (**GPU busy %, edge & junction/hotspot °C, board power W, GPU clock MHz, CPU package °C**), frametime graph, 1% / 0.1% / max lows, Anti-Lag 2 / Reflex latency readout, VRAM/RAM breakdown, reusable 2-slot GPU texture ring (zero HUD allocation churn), and **live movable screen corners** (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`).
+- **Redesigned 6-Tab F10 In-Game Menu:**
+  - Organized gamer tabs: **`Display · Upscaling · Visuals · Controls · Untested · Apply`** with pending restart badges, live F9 HUD corner switcher, live key rebinding, and **`Save & Restart Game`** automatic relaunch.
+- **D4R (DLSS 4 / 4.5 + Frame Gen on AMD), Native FSR 4 & Stutter Elimination:**
+  - Full Streamline **D4R DLSS-G** frame generation + DLSS presets (`K`, `M`, `L`, `J`, `E`…) on RDNA 3/4, plus native FP8 **FSR 4** (`PROTON_FSR4_UPGRADE=1`) + **FSR 2× FG**.
+  - Linux/Wine **10% VRAM headroom reservation** (`cardmem`) to prevent AMDGPU TTM PCIe thrashing, throttled mip compaction with backoff, and **8 ms bounded live PSO waits** with background compilation to eliminate traversal hitches.
+  - AMD RADV facial deformation fix (`0aa7934094794dbf` + `LARP_COHERENT_VIEWS=1`), Wave32 tuning, Wayland/XWayland raw-mouse fix, and full Series X texture preservation on 12–16 GB+ GPUs.
 
 ## Requirements
 
-- **GPU:** AMD Radeon RX 6000 / 7000 / 9000 series (RDNA 2 / 3 / 4 with DXR/RT)
-- **Driver:** Mesa RADV **26.3.1+**
+- **GPU:** AMD Radeon RX 6000 / 7000 / 9000 series (RDNA 2 / 3 / 4 with DXR/RT) or compatible DX12 GPU
+- **Driver:** Mesa RADV **26.3.1+** (recommended **26.3.2+** for `VK_AMD_anti_lag` + RDNA 4 RT)
 - **Proton & Runner:** `umu-launcher` (`umu-run`) and **GE-Proton11-16+** (via ProtonUp-Qt or Steam `compatibilitytools.d`)
 - **System Libraries:** `webkit2gtk-4.1`, `gtk3`, `libappindicator`
 
@@ -15,30 +44,30 @@ Native Linux + AMD Radeon port of [skuza-oss/vodka](https://github.com/skuza-oss
 
 ### Prebuilt Release (Recommended)
 
-1. Download `vodka-linux-amd.zip` and `SHA256SUMS.txt` from **[Releases](https://github.com/atrawgn/new-larp/releases/latest)**.
+1. Download `fefp-linux-amd.zip` and `SHA256SUMS.txt` from **[Releases](https://github.com/atrawgn/FEFP/releases/latest)**.
 2. Verify, extract, and install:
    ```bash
    sha256sum -c SHA256SUMS.txt
-   unzip vodka-linux-amd.zip -d vodka-linux-amd
-   cd vodka-linux-amd
+   unzip fefp-linux-amd.zip -d fefp-linux-amd
+   cd fefp-linux-amd
    ./linux/install.sh
    ```
-3. Launch **`GTA VI - Vodka - Linux`** from your app menu.
-4. Set your game folder (`game_scarlett_master.exe`) under **Settings → Game & Paths**, install **SDL3** and **AMD FidelityFX FSR** in **Runtimes**, check **PC Setup**, then click **Play** (or **Prepare Shaders** once to pre-warm pipelines).
+3. Launch **`FEFP`** from your desktop app menu (installed to `~/Applications/FEFP`).
+4. Pick your game folder (`game_scarlett_master.exe`), verify **SDL3** and **AMD FidelityFX FSR** (or **D4R**) in **Runtimes**, pick a **One-Click Profile**, and click **Play**.
 
 ### Updating
 
-Click **Check updates** (bottom-left of the launcher) → **Update & Restart**. The launcher downloads and SHA-256 verifies the latest release from this repo, updates `vodka-launcher`, `vodka.exe`, `shader-replace/`, and `linux/` in place, and restarts without touching your saves, settings, caches, or runtimes.
+Click the version pill (`v1.0.0`) in the FEFP top bar → **Update & Restart**. FEFP downloads and SHA-256 verifies the latest release from `atrawgn/FEFP`, updates `fefp-launcher`, `fefp.exe`, `shader-replace/`, and `linux/` in place, and restarts without touching saves, settings, caches, or runtimes.
 
 ### Build From Source
 
 ```bash
 # Arch / CachyOS dependencies
-sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler umu-launcher webkit2gtk-4.1 gtk3 nodejs npm
+sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler umu-launcher webkit2gtk-4.1 gtk3 nodejs pnpm
 rustup target add x86_64-pc-windows-msvc
 
-git clone https://github.com/atrawgn/new-larp.git
-cd new-larp
+git clone https://github.com/atrawgn/FEFP.git
+cd FEFP
 ./linux/install.sh
 ```
 
@@ -49,31 +78,18 @@ cd new-larp
 ./linux/run.sh --execute "/path/to/game/game_scarlett_master.exe"
 ```
 
-Data and caches are stored in `~/.local/share/vodka` and `~/.cache/vodka` (optional overrides in `~/.config/vodka/linux.env`, see [`linux/config.example.env`](linux/config.example.env)).
-
-## Key Features
-
-- **Native Linux Launcher (`vodka-launcher`):** Tauri 2 / GTK3 GUI with **Graphics**, **Upscaling & Frame Gen**, **Controls**, **Game & Paths**, **Advanced**, Linux/RADV/Proton **PC Setup**, 13-language UI (including Arabic RTL), atomic save importer, live console & shader prep progress, and built-in auto-updater.
-- **AMD RADV Fixes & RDNA 4 Tuning:**
-  - Fixed open-mouth / facial deformation glitch on RADV (`0aa7934094794dbf` compute shader + globally coherent UAV views + partial-wave FP16 `half_sum`).
-  - Native **FSR 4.1.1** upscaling (`PROTON_FSR4_UPGRADE=1`) + **FSR 2× Frame Generation** with closed-loop frame pacing.
-  - **D4R (DLSS 3 / 4 / 4.5 on AMD Radeon):** Optional one-click install in **Runtimes** (or `./linux/setup.sh --d4r`) to run NVIDIA DLSS presets (`K`, `M`, `L`, `E`) on RX 6000/7000/9000 via `countervolts/d4r`.
-  - **XeSS Frame Generation 2×–4×:** Unlocked 3×/4× Multi-Frame Generation (`LARP_XEFG_UNLOCK_MFG=1`, default on) for Intel XeSS SDK 3.x on AMD GPUs.
-  - Full **Series X** profile and **Full** texture quality preserved on 12–16 GB+ AMD GPUs, Wave32 tuning, Wayland/XWayland mouse fix, and Proton/Wine stability guards.
-- **Upstream VODKA v0.6.3 Sync:**
-  - Responsive first-menu input during startup shader compilation, warm pipeline manifest, GPU BC texture detiling, smoother camera zoom & reduced aiming stalls, nightclub lighting & smoke fixes.
-  - Built-in **VI-Ultrawide** + 16:10 resolutions, `.dll`/`.asi` mod loader, portable mode (`vodka-portable.txt`), live `bindings.ini` reloading, and post-processing toggles. See [CHANGELOG.md](CHANGELOG.md) for upstream history.
+Data and caches live in `~/.local/share/fefp` and `~/.cache/fefp` (existing `~/.local/share/vodka` saves/prefixes/runtimes are preserved automatically).
 
 ## In-Game Hotkeys
 
 | Key | Action |
 | --- | --- |
+| `F9` | Cycle FEFP Performance HUD (Off → Compact → Full with GPU W/°C/MHz, CPU °C, Anti-Lag 2 latency & frametime graph) |
+| `F10` | Open FEFP 6-tab Settings & Controls menu (`Display · Upscaling · Visuals · Controls · Untested · Apply`) |
 | `F5` | Force On-Foot toggle |
 | `F6` | Lock / unlock cursor |
 | `F7` | First-Person View |
 | `F8` | Cycle vehicle camera auto-center (`auto` / `off` / `on`) |
-| `F9` | Toggle performance overlay (FPS, frame time, VRAM) |
-| `F10` | In-game Settings & live Controls menu |
 | `[` / `]` | Adjust aim sensitivity live |
 | `Alt+Enter` | Toggle Borderless / Windowed |
 
@@ -83,7 +99,7 @@ Data and caches are stored in `~/.local/share/vodka` and `~/.cache/vodka` (optio
 
 Licensed under **GPL-3.0-or-later** — see [LICENSE](LICENSE).
 
-- **VODKA** ([skuza-oss/vodka](https://github.com/skuza-oss/vodka)) — upstream base by **skuza** and contributors
-- **Mhyster** — original Linux / AMD Radeon port and RADV / FSR 4 fixes
-- **D4R & XeFG 3×/4× MFG** — [countervolts/d4r](https://github.com/countervolts/d4r) (DLSS on Radeon), [Schockgeber/freaky-larp-d4r](https://github.com/Schockgeber/freaky-larp-d4r), **freaky-larp**, and [zValiant/vodka-linux-amd-zen3](https://github.com/zValiant/vodka-linux-amd-zen3)
-- **Upstream & community projects:** [VIctory](https://github.com/Marvisak/VIctory), [XCL](https://github.com/ivall/xcl), [Darner](https://git.gtahub.st/TrustNo1/Darner), [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6), [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp), [larpcity/larp](https://github.com/larpcity/larp), [recompdev/Tequila](https://github.com/recompdev/tequila), [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide), [OceanDrive](https://oceanport.site/SpaYco/OceanDrive), GIMZZY, DropItLikeItsHot, MiniXS, and Boxon
+FEFP builds upon open-source upstream work and community research:
+- **Upstream base:** [skuza-oss/vodka](https://github.com/skuza-oss/vodka) and **Mhyster**'s Linux / AMD Radeon RADV port
+- **D4R & GPU upscaling/FG research:** [countervolts/d4r](https://github.com/countervolts/d4r), [Schockgeber/freaky-larp-d4r](https://github.com/Schockgeber/freaky-larp-d4r), [zValiant/vodka-linux-amd-zen3](https://github.com/zValiant/vodka-linux-amd-zen3)
+- **Community projects:** [VIctory](https://github.com/Marvisak/VIctory), [XCL](https://github.com/ivall/xcl), [Darner](https://git.gtahub.st/TrustNo1/Darner), [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6), [larpcity/larp](https://github.com/larpcity/larp), [recompdev/Tequila](https://github.com/recompdev/tequila), [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide), [OceanDrive](https://oceanport.site/SpaYco/OceanDrive), and MiniXS

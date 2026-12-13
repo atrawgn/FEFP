@@ -83,6 +83,7 @@ import type {
   Values,
 } from './types'
 import { backendText } from './backend-text'
+import fefpIconUrl from './assets/fefp-icon.png'
 import './theme.css'
 import './style.css'
 import './shell.css'
@@ -877,20 +878,32 @@ function updateChrome(): void {
   updateTopbarLiveChip()
   updatePaletteTrigger()
 
+  const isRunning = !!process?.active
+  const launchLabel = isRunning
+    ? stopping
+      ? process?.kind === 'play' ? t('Stopping…') : t('Canceling…')
+      : process?.kind === 'play' ? t('Stop') : t('Cancel')
+    : starting
+      ? t('Starting…')
+      : t('Play')
+  const launchDisabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !ready)
+  const launchTitle = !isRunning && !ready ? t('Finish setup on the Play page first') : ''
+
   const quickLaunch = el<HTMLButtonElement>('topbar-launch')
   if (quickLaunch) {
-    const isRunning = !!process?.active
-    const label = isRunning
-      ? stopping
-        ? process?.kind === 'play' ? t('Stopping…') : t('Canceling…')
-        : process?.kind === 'play' ? t('Stop') : t('Cancel')
-      : starting
-        ? t('Starting…')
-        : t('Play')
-    quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(label)}</span>`
+    quickLaunch.hidden = tab === 'Play' && ready
+    quickLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(launchLabel)}</span>`
     quickLaunch.classList.toggle('is-running', isRunning)
-    quickLaunch.disabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !ready)
-    quickLaunch.title = !isRunning && !ready ? t('Finish setup on the Play page first') : ''
+    quickLaunch.disabled = launchDisabled
+    quickLaunch.title = launchTitle
+  }
+
+  const heroLaunch = el<HTMLButtonElement>('hero-launch-btn')
+  if (heroLaunch) {
+    heroLaunch.innerHTML = `${isRunning ? icons.stop : icons.play}<span>${esc(launchLabel)}</span>`
+    heroLaunch.classList.toggle('is-running', isRunning)
+    heroLaunch.disabled = launchDisabled
+    heroLaunch.title = launchTitle
   }
 
   updateHeroButtons()
@@ -1366,36 +1379,42 @@ function renderQuickGraphicsInner(): string {
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
-  const row = (label: string, hint: string, control: string): string => `
-      <div class="quick-item">
-        <div class="quick-copy">
-          <span class="quick-label">${label}</span>
-          <small class="quick-hint">${hint}</small>
+  const tile = (tag: string, title: string, hint: string, controls: string): string => `
+    <article class="fefp-tile">
+      <div class="fefp-tile-head">
+        <div>
+          <span class="fefp-tile-tag">${tag}</span>
+          <h3 class="fefp-tile-title">${title}</h3>
         </div>
-        <div class="quick-pair">${control}</div>
-      </div>`
+        <small class="fefp-tile-hint">${hint}</small>
+      </div>
+      <div class="fefp-tile-controls">${controls}</div>
+    </article>`
 
   return `
-    <div class="quick-grid">
-      ${row(
-        t('Console profile'),
+    <div class="fefp-tile-stack">
+      ${tile(
+        'DISPLAY',
+        `${t('Console profile')} &amp; ${t('Resolution')}`,
         t('Series S uses less video memory. Series X shows more detail.'),
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
           { value: 'series-x', label: 'Series X' },
-        ]),
+        ]) + renderResolutionSelectHtml('quick-resolution'),
       )}
-      ${row(t('Resolution'), t('Size of the game window.'), renderResolutionSelectHtml('quick-resolution'))}
-      ${row(
+      ${tile(
+        'UPSCALING',
         t('Upscaler'),
         displayChoice('upscaler_mode') !== settingValue('upscaler_mode') && up !== 'off'
           ? t('DLAA is unavailable with these settings. Using Quality.')
           : t('Boosts FPS by rendering fewer pixels.'),
         renderSegmentedHtml('setting', 'upscaler', up, upscalerOptions()) +
-          renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off') +
-          (up === 'dlss' || up === 'd4r' ? renderDlssPresetSelectHtml('quick-dlss-preset') : ''),
+          `<div class="fefp-tile-subrow">${renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off')}${
+            up === 'dlss' || up === 'd4r' ? renderDlssPresetSelectHtml('quick-dlss-preset') : ''
+          }</div>`,
       )}
-      ${row(
+      ${tile(
+        'FRAME GEN',
         t('Frame generation'),
         !fgOff && gen === 'xess'
           ? 'Intel XeSS inserts 1–3 generated frames (2×–4×) via XeFG.'
@@ -1404,13 +1423,14 @@ function renderQuickGraphicsInner(): string {
             : !fgOff && (gen === 'fsr' || (gen === 'default' && isAmdGpu()))
               ? t('AMD FSR inserts 1 generated frame (2×) on any GPU.')
               : t('Adds extra frames for smoother motion.'),
-        renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
-          renderSegmentedHtml('setting', 'frame_generator', gen, frameGeneratorOptions(), fgOff),
+        `<div class="fefp-tile-subrow">${renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions())}${renderSegmentedHtml('setting', 'frame_generator', gen, frameGeneratorOptions(), fgOff)}</div>`,
       )}
-      ${row(
-        t('FPS cap'),
+      ${tile(
+        'PACING & HUD',
+        `${t('FPS cap')} &amp; ${t('F9 HUD corner')}`,
         t('Highest frame rate the game runs at.'),
-        renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+        `<div class="fefp-tile-subrow">${renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate)}</div>` +
+          `<div class="fefp-tile-subrow">${renderSegmentedHtml('setting', 'hud_corner', settingValue('hud_corner'), segmentedTitleControls.hud_corner)}</div>`,
       )}
     </div>
     ${renderFsrBannerOnPlay()}
@@ -1476,37 +1496,71 @@ function renderFefpHeroInner(): string {
       : `Reflex ${formatChoiceLabel(settingValue('reflex'))}`
   const activeProfile = detectActivePlayProfile()
   const isPlaying = Boolean(process?.active && process.kind === 'play')
+  const isRunning = Boolean(process?.active)
   const statusLabel = isPlaying ? t('Playing') : t('Ready to play')
-  const eyebrowStatus = isPlaying ? 'LIVE SESSION' : isLinuxHost() ? 'LINUX · PROTON' : 'WINDOWS · D3D12'
+  const eyebrowStatus = isPlaying ? 'LIVE SESSION' : isLinuxHost() ? 'LINUX · RADV' : 'WINDOWS · D3D12'
+  const launchLabel = isRunning
+    ? stopping
+      ? process?.kind === 'play' ? t('Stopping…') : t('Canceling…')
+      : process?.kind === 'play' ? t('Stop') : t('Cancel')
+    : starting
+      ? t('Starting…')
+      : t('Play')
+  const launchDisabled = stopping || starting || runtimeBusy || updateInstalling || (!isRunning && !ready)
 
   return `
-    <div class="fefp-hero-main">
-      <div>
-        <div class="fefp-hero-eyebrow">
-          <span>FEFP v${esc(boot?.appVersion ?? '1.0.0')}</span>
-          <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
+    <div class="fefp-stage-card">
+      <div class="fefp-stage-top">
+        <div class="fefp-stage-emblem-wrap">
+          <img class="fefp-stage-emblem" src="${fefpIconUrl}" alt="FEFP" width="64" height="64">
         </div>
-        <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
-        <p class="fefp-hero-sub">${esc(gpuShort)}${vram ? ` · ${esc(vram)}` : ''} · ${esc(config.launch.console === 'series-x' ? 'Series X' : 'Series S')}</p>
+        <div class="fefp-stage-identity">
+          <div class="fefp-hero-eyebrow">
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.0')}</span>
+            <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
+          </div>
+          <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
+          <p class="fefp-hero-sub">${esc(gpuShort)}${vram ? ` · ${esc(vram)}` : ''}</p>
+        </div>
       </div>
+
       <div class="fefp-stack-pills">
         <span class="fefp-pill is-accent">${esc(upPill)}</span>
         <span class="fefp-pill">${esc(fgPill)}</span>
         <span class="fefp-pill is-ok">${esc(lowLatPill)}</span>
+        <span class="fefp-pill">${esc(config.launch.console === 'series-x' ? 'Series X' : 'Series S')}</span>
+      </div>
+
+      <div class="fefp-stage-actions">
+        <button type="button" class="btn primary fefp-launch-cta${isRunning ? ' is-running' : ''}" id="hero-launch-btn" data-action="hero-play"${launchDisabled ? ' disabled' : ''}>
+          ${isRunning ? icons.stop : icons.play}<span>${esc(launchLabel)}</span>
+        </button>
+        <button type="button" class="btn fefp-shaders-btn" data-process="shaders" title="${tx('Translate and cache the game\'s shaders ahead of play')}">
+          ${icons.shaders}<span>${tx('Prepare Shaders')}</span>
+        </button>
       </div>
     </div>
-    <div class="fefp-profiles">
-      <span class="fefp-profiles-label">One-Click Profiles</span>
+
+    <div class="fefp-profiles-card">
+      <div class="fefp-profiles-head">
+        <span class="fefp-profiles-label">One-Click Profiles</span>
+        <button type="button" class="link-btn" data-jump-settings="graphics">
+          <span>${tx('All settings')}</span>${icons.arrowRight}
+        </button>
+      </div>
       <div class="fefp-profile-grid">
         <button type="button" class="fefp-profile-btn" data-play-profile="competitive" aria-pressed="${activeProfile === 'competitive'}">
+          <span class="fefp-profile-dot is-crimson"></span>
           <strong>Competitive</strong>
           <small>Lowest latency · FG Off</small>
         </button>
         <button type="button" class="fefp-profile-btn" data-play-profile="balanced" aria-pressed="${activeProfile === 'balanced'}">
+          <span class="fefp-profile-dot is-emerald"></span>
           <strong>Balanced</strong>
           <small>Quality · 2× FG · 60 cap</small>
         </button>
         <button type="button" class="fefp-profile-btn" data-play-profile="fidelity" aria-pressed="${activeProfile === 'fidelity'}">
+          <span class="fefp-profile-dot is-pearl"></span>
           <strong>Max Fidelity</strong>
           <small>Series X · Crisp + FG</small>
         </button>
@@ -1623,22 +1677,23 @@ function renderPlay(): string {
   }
 
   return `
-    <div class="play-stack">
-      <section class="fefp-hero" id="fefp-hero" aria-label="FEFP Command Deck">${renderFefpHeroInner()}</section>
-      <section class="live-panel" id="hero-telemetry" aria-label="${tx('Live game stats')}" hidden>
-        <div class="live-stat">
-          <span class="live-stat-label">${tx('Frame rate')}</span>
-          <span class="live-stat-val" id="telemetry-fps">—</span>
-        </div>
-        <div class="live-stat">
-          <span class="live-stat-label">${tx('Frame time')}</span>
-          <span class="live-stat-val" id="telemetry-ms">—</span>
-        </div>
-        <div class="live-stat">
-          <span class="live-stat-label">${tx('Session')}</span>
-          <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
-        </div>
-      </section>
+    <div class="fefp-bento">
+      <div class="fefp-bento-left">
+        <section class="fefp-stage-col" id="fefp-hero" aria-label="FEFP Command Deck">${renderFefpHeroInner()}</section>
+        <section class="live-panel" id="hero-telemetry" aria-label="${tx('Live game stats')}" hidden>
+          <div class="live-stat">
+            <span class="live-stat-label">${tx('Frame rate')}</span>
+            <span class="live-stat-val" id="telemetry-fps">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">${tx('Frame time')}</span>
+            <span class="live-stat-val" id="telemetry-ms">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">${tx('Session')}</span>
+            <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
+          </div>
+        </section>
         <div class="shader-drawer" id="shader-drawer" aria-label="${tx('Shader preparation')}" hidden>
           <div class="shader-drawer-top">
             <div class="shader-drawer-title">
@@ -1661,18 +1716,12 @@ function renderPlay(): string {
             <div class="shader-counter"><dt>${tx('Elapsed')}</dt><dd id="shader-c-elapsed">00:00</dd></div>
           </dl>
         </div>
+        <footer class="facts-bar fefp-facts-card" id="play-facts">${renderFactsBarInner()}</footer>
+      </div>
 
-      <section class="quick-card" aria-label="${tx('Quick graphics settings')}">
-        <div class="section-head">
-          <h2 class="section-title">${tx('Quick settings')}</h2>
-          <button type="button" class="link-btn" data-jump-settings="graphics">
-            <span>${tx('All settings')}</span>${icons.arrowRight}
-          </button>
-        </div>
+      <section class="fefp-bento-right" aria-label="${tx('Quick graphics settings')}">
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
       </section>
-
-      <footer class="facts-bar" id="play-facts">${renderFactsBarInner()}</footer>
     </div>`
 }
 
@@ -4904,7 +4953,7 @@ function mountShell(): void {
       <div class="fefp-ribbon" aria-hidden="true"></div>
       <header class="fefp-header" data-tauri-drag-region>
         <div class="fefp-brand" data-tauri-drag-region aria-label="FEFP">
-          <span class="fefp-brand-mark" data-tauri-drag-region>${icons.brand}</span>
+          <img class="fefp-brand-img" src="${fefpIconUrl}" alt="FEFP" width="30" height="30" data-tauri-drag-region>
           <span class="fefp-brand-word" data-tauri-drag-region>FEFP</span>
         </div>
 
@@ -4925,6 +4974,9 @@ function mountShell(): void {
         </nav>
 
         <div class="fefp-header-right">
+          <button type="button" class="btn primary fefp-top-play" id="topbar-launch" data-action="topbar-launch" hidden>
+            ${icons.play}<span>${tx('Play')}</span>
+          </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             <span class="rail-update-ver">v1.0.0</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
@@ -4959,7 +5011,7 @@ function mountShell(): void {
         </div>
       </div>
 
-      <footer class="actionbar">
+      <footer class="fefp-statusbar">
         <button type="button" class="foot-status" data-action="rail-status" title="${tx('Show details')}">
           <span class="dot" id="rail-status-dot"></span>
           <span class="rail-status-text" id="rail-status-text" aria-live="polite">${tx('Initializing…')}</span>
@@ -4968,12 +5020,11 @@ function mountShell(): void {
             <span class="live-chip-label" id="topbar-live-label"></span>
           </span>
         </button>
-        <button type="button" class="btn text" data-process="shaders" title="${tx('Translate and cache the game\'s shaders ahead of play')}">
-          ${icons.shaders}<span>${tx('Prepare Shaders')}</span>
-        </button>
-        <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch">
-          ${icons.play}<span>${tx('Play')}</span>
-        </button>
+        <div class="fefp-hotkeys-hint" aria-hidden="true">
+          <span><kbd>F9</kbd> HUD</span>
+          <span><kbd>F10</kbd> Menu</span>
+          <span><kbd>Ctrl+K</kbd> Search</span>
+        </div>
       </footer>
     </div>
 
