@@ -171,10 +171,15 @@ fn look() -> (Option<Figures>, u64) {
 
 /// Under Wine/Proton (`vkd3d-proton` + RADV), DXGI reports ~99.5% of physical
 /// VRAM as `system` budget (unlike Windows WDDM, which reserves ~10-15% for the
-/// OS/driver). Reserve 10% headroom automatically when no explicit `--card-budget`
-/// is set so AMDGPU TTM never thrashes VRAM pages over PCIe.
-pub(crate) fn effective_budget(system: u64, asked: u64, on_wine: bool) -> u64 {
-    let base = if on_wine { system / 10 * 9 } else { system };
+/// OS/driver). Reserve 10% headroom automatically (18% when D4R's CUDA/Vulkan
+/// runtime holds untracked weights/scratch buffers) when no explicit
+/// `--card-budget` is set so AMDGPU TTM never thrashes VRAM pages over PCIe.
+pub(crate) fn effective_budget(system: u64, asked: u64, on_wine: bool, d4r_active: bool) -> u64 {
+    let base = if on_wine {
+        if d4r_active { system / 100 * 82 } else { system / 10 * 9 }
+    } else {
+        system
+    };
     if asked == 0 { base } else { system.min(asked) }
 }
 
@@ -185,8 +190,9 @@ fn refresh_look(l: &mut Look) {
     }
     let asked = ASKED.load(Relaxed);
     let wine = crate::host::on_wine();
+    let d4r = crate::dlss::d4r_active();
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: effective_budget(system, asked, wine),
+        budget: effective_budget(system, asked, wine, d4r),
         system,
         used,
     });
@@ -804,9 +810,10 @@ mod tests {
     #[test]
     fn wine_reserves_vram_headroom_and_hard_over_reaches_level_3() {
         let sixteen_gb = 16 * GIB;
-        assert_eq!(effective_budget(sixteen_gb, 0, false), sixteen_gb);
-        assert_eq!(effective_budget(sixteen_gb, 0, true), sixteen_gb / 10 * 9);
-        assert_eq!(effective_budget(sixteen_gb, 12 * GIB, true), 12 * GIB);
+        assert_eq!(effective_budget(sixteen_gb, 0, false, false), sixteen_gb);
+        assert_eq!(effective_budget(sixteen_gb, 0, true, false), sixteen_gb / 10 * 9);
+        assert_eq!(effective_budget(sixteen_gb, 0, true, true), sixteen_gb / 100 * 82);
+        assert_eq!(effective_budget(sixteen_gb, 12 * GIB, true, true), 12 * GIB);
         let mut p = Pressure::default();
         const HARD: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: true };
         assert_eq!(run(&mut p, HARD, 1000), vec![1, 2, 3]);

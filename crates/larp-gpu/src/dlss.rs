@@ -694,6 +694,11 @@ pub(crate) fn evaluated_count() -> u64 {
     EVALUATED.load(Relaxed)
 }
 
+/// Whether D4R (DLSS on AMD via CUDA/Vulkan bridge) is the active upscaler.
+pub(crate) fn d4r_active() -> bool {
+    upscaler() == D4R
+}
+
 /// NGX's calls are not thread-safe: every one goes under this.
 static LOCK: Mutex<()> = Mutex::new(());
 

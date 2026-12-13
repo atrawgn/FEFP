@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::core::{GUID, Interface};
@@ -88,6 +88,7 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(1);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FRAME_IDX: AtomicU64 = AtomicU64::new(0);
 const NONE: u8 = u8::MAX;
 
 /// Enables or disables AMD Anti-Lag 2 live from any thread.
@@ -252,12 +253,26 @@ fn api() -> Option<&'static Api> {
     API.get()?.as_ref().ok()
 }
 
-/// Called right before `ingame_tick` polls input: inserts the hardware driver's
-/// latency-reducing delay. Returns `true` if hardware Anti-Lag 2 handled pacing.
+fn enable_params(on: bool, max_fps: u32) -> ApiDataV1 {
+    ApiDataV1 {
+        ui_size: size_of::<ApiDataV1>() as u32,
+        ui_version: 1,
+        e_mode: if on { MODE_ENABLED } else { MODE_DISABLED },
+        s_control_str: std::ptr::null(),
+        ui_control_str_length: 0,
+        max_fps,
+    }
+}
+
+/// Called right before `ingame_tick` polls input: invokes AMD Anti-Lag 2's
+/// per-frame `UpdateAntiLagState(&APIData_v1)` so the driver inserts its
+/// hardware latency-reducing delay. Returns `true` if the call succeeded.
 pub(crate) fn sleep() -> bool {
     let Some(api) = api() else { return false };
-    // SAFETY: `nullptr` signals the per-frame Anti-Lag 2 delay per AMD SDK.
-    let hr = unsafe { api.update_state(null_mut()) };
+    FRAME_IDX.fetch_add(1, Relaxed);
+    let mut data = enable_params(true, 0);
+    // SAFETY: live `IAmdExtAntiLagApi` and valid `APIData_v1` per AMD Anti-Lag 2 DX12 SDK.
+    let hr = unsafe { api.update_state(std::ptr::from_mut(&mut data).cast()) };
     hr >= 0
 }
 
@@ -291,7 +306,7 @@ fn fg_params(flags: u32) -> ApiDataV2 {
         ui_version: 2,
         flags,
         _pad: 0,
-        frame_idx: 0,
+        frame_idx: FRAME_IDX.load(Relaxed),
         reserved: [0; 19],
     }
 }
@@ -306,12 +321,18 @@ mod tests {
         assert_eq!(size_of::<ApiDataV2>(), 176);
         assert_eq!(std::mem::offset_of!(ApiDataV1, s_control_str), 16);
         assert_eq!(std::mem::offset_of!(ApiDataV2, frame_idx), 16);
+        let v1 = enable_params(true, 0);
+        assert_eq!(v1.ui_size, 32);
+        assert_eq!(v1.ui_version, 1);
+        assert_eq!(v1.e_mode, MODE_ENABLED);
+        FRAME_IDX.store(9, Relaxed);
         let real = fg_params(FLAG_SIGNAL_FG_FRAME_TYPE);
         let interp = fg_params(FLAG_SIGNAL_FG_FRAME_TYPE | FLAG_IS_INTERPOLATED_FRAME);
         assert_eq!(real.ui_size, 176);
         assert_eq!(real.ui_version, 2);
         assert_eq!(real.flags, 0x04);
         assert_eq!(interp.flags, 0x0C);
+        assert_eq!(real.frame_idx, 9);
         assert_eq!(fg_params(FLAG_SIGNAL_END_OF_FRAME_IDX).flags, 0x20);
     }
 }

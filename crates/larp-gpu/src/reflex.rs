@@ -552,12 +552,11 @@ impl SoftwarePacer {
         if queued == 0 {
             return 0;
         }
-        let floor = if boost { 700.0 } else { 1_200.0 };
+        let floor = if boost { 500.0 } else { 900.0 };
         let margin = self.margin_us.max(floor);
-        // Aim to start the new tick `cpu_lead + margin` before the oldest
-        // queued GPU frame finishes (or slightly later if 2+ frames already sit
-        // in the GPU queue).
-        let frames_ahead = (queued as f64).min(2.0);
+        // Keep GPU queue depth tight at ~1 frame ahead so input is polled just
+        // in time for the next GPU slot without piling 2-3 frames into the queue.
+        let frames_ahead = if queued >= 2 { 1.25 } else { 1.0 };
         let target_offset_us = (self.gpu_interval_us * frames_ahead) - (self.cpu_lead_us + margin);
         if target_offset_us <= 0.0 {
             return 0;
@@ -581,14 +580,14 @@ impl SoftwarePacer {
                 self.cpu_lead_us += (lead - self.cpu_lead_us) * alpha;
             }
         }
-        let floor = if boost { 700.0 } else { 1_200.0 };
+        let floor = if boost { 500.0 } else { 900.0 };
         if self.in_flight.is_empty() {
             // Previous frame had already finished on the GPU: nudge margin up
             // slightly so we never create a GPU bubble.
-            self.margin_us = (self.margin_us + 350.0).min(5_000.0);
+            self.margin_us = (self.margin_us + 300.0).min(4_000.0);
         } else {
             // Arrived while GPU was still busy: gently tighten margin toward floor.
-            self.margin_us = (self.margin_us - 40.0).max(floor);
+            self.margin_us = (self.margin_us - 60.0).max(floor);
         }
         while self.in_flight.len() >= 4 {
             self.in_flight.pop_front();
@@ -659,7 +658,20 @@ pub fn tick_begin() {
     let al2_slept = !matches!(api, Some(Backend::Streamline | Backend::Nvapi(_)))
         && crate::antilag2::sleep();
     if al2_slept {
-        let slept = before.elapsed().as_micros() as u64;
+        let mut slept = before.elapsed().as_micros() as u64;
+        // Safety net: if the driver shim returned immediately without sleeping
+        // while 2+ frames are already queued on the GPU, clamp queue depth with
+        // our JIT pacer so latency never balloons to 60-100 ms.
+        if slept < 200 && software_allowed() {
+            let wait_us = {
+                let mut p = pacer();
+                if p.in_flight.len() >= 2 { p.sleep_us(Instant::now(), true) } else { 0 }
+            };
+            if wait_us > 0 {
+                crate::frame::sleep_then_spin(Duration::from_micros(wait_us));
+                slept = before.elapsed().as_micros() as u64;
+            }
+        }
         crate::host::note_hitch_us(crate::host::HITCH_REFLEX, slept);
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);

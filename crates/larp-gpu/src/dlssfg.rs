@@ -1176,7 +1176,8 @@ impl D4rFgContext {
             || (format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());
         let mfc = outputs.len() as u32;
         let frame_id = self.frame_id.fetch_add(1, Relaxed) + 1;
-        let _held = crate::dlss::lock();
+        // `self.params` is owned exclusively by this D4R FG context (under `PRESENTING`);
+        // only serialize the actual NGX evaluate FFI call against DLSS SR thin workers.
         let map = crate::dlss::Map { params: self.params as *mut crate::dlss::Params, layout: ngx.layout };
         for (i, out_res) in outputs.iter().enumerate() {
             let k = (i + 1) as u32;
@@ -1254,7 +1255,10 @@ impl D4rFgContext {
             map.set_u32(c"DLSSG.OutputInterpolatedSubrectWidth", size[0]);
             map.set_u32(c"DLSSG.OutputInterpolatedSubrectHeight", size[1]);
             // SAFETY: open direct command list, live handle, live parameter map.
-            let res = unsafe { (ngx.evaluate)(list.as_raw(), self.handle as *const std::ffi::c_void, map.params, std::ptr::null()) };
+            let res = {
+                let _held = crate::dlss::lock();
+                unsafe { (ngx.evaluate)(list.as_raw(), self.handle as *const std::ffi::c_void, map.params, std::ptr::null()) }
+            };
             if !crate::dlss::succeeded(res) {
                 return Err(format!("DLSS-G evaluate ({k}/{mfc}) returned {res:#x}"));
             }
@@ -2156,7 +2160,7 @@ pub(crate) fn present(
     let before = p.sent;
     p.show(host, Shown::Generated(0));
     p.note_frame_fence();
-    if midframe_on() {
+    if generator == Generator::Fsr && midframe_on() {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
         if p.sent > before {
@@ -2165,6 +2169,11 @@ pub(crate) fn present(
         } else {
             MIDFRAME_TARGET.store(0, Release);
         }
+    } else {
+        // D4R DLSS-G runs heavier optical-flow shaders than FSR FG; using clean
+        // fence-anchored midpoint pacing avoids `mid_armed`'s 1.5x safety delay
+        // that caused back-to-back catch_up bursts (1.4ms / 70ms judder).
+        MIDFRAME_TARGET.store(0, Release);
     }
     p.anchor = pace_from_made().then_some((p.sent, now));
     let step = p.interval / (each + 1);

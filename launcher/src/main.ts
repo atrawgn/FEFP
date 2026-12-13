@@ -1447,14 +1447,30 @@ function updateQuickGraphics(): void {
 }
 
 type PlayProfileId = 'competitive' | 'balanced' | 'fidelity'
+type ProfileEngine = 'fsr' | 'dlss'
+let chosenProfileEngine: ProfileEngine | null = null
 
-function detectActivePlayProfile(): PlayProfileId | null {
+function resolveProfileEngine(): ProfileEngine {
+  if (chosenProfileEngine) return chosenProfileEngine
+  const up = settingValue('upscaler')
+  if (up === 'd4r' || up === 'dlss') return 'dlss'
+  if (up === 'fsr') return 'fsr'
+  return isNvidiaGpu() ? 'dlss' : 'fsr'
+}
+
+function detectActivePlayProfile(engine: ProfileEngine): PlayProfileId | null {
+  const up = settingValue('upscaler')
+  const matchesEngine = engine === 'dlss' ? (up === 'dlss' || up === 'd4r') : (up === 'fsr' || (up === 'default' && !isNvidiaGpu()))
+  if (!matchesEngine) return null
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
   const mode = settingValue('upscaler_mode')
   const fps = settingValue('frame_rate')
   if (fgOff && (mode === 'performance' || mode === 'balanced')) return 'competitive'
-  if (fg === '2x' && mode === 'quality' && (fps === '60' || fps === 'default')) return 'balanced'
+  if (config.launch.console === 'series-x' && !fgOff && (mode === 'quality' || mode === 'native' || mode === 'ultra quality') && (engine === 'dlss' || settingValue('texture_detail') === 'default')) {
+    if (engine === 'dlss') return 'fidelity'
+  }
+  if (fg === '2x' && (mode === 'balanced' || mode === 'quality') && (fps === '60' || fps === 'default')) return 'balanced'
   if (config.launch.console === 'series-x' && !fgOff && (mode === 'quality' || mode === 'native' || mode === 'ultra quality')) {
     return 'fidelity'
   }
@@ -1494,7 +1510,20 @@ function renderFefpHeroInner(): string {
     : settingValue('reflex') === 'off'
       ? 'Reflex Off'
       : `Reflex ${formatChoiceLabel(settingValue('reflex'))}`
-  const activeProfile = detectActivePlayProfile()
+  const profileEngine = resolveProfileEngine()
+  const activeProfile = detectActivePlayProfile(profileEngine)
+  const fsrEngineLabel = isAmdGpu() && isLinuxHost() ? 'FSR 4' : 'FSR'
+  const dlssEngineLabel = isAmdGpu() && isLinuxHost() ? 'DLSS (D4R)' : 'DLSS'
+  const showDlssChoice = isNvidiaGpu() || (isAmdGpu() && isLinuxHost())
+  const compSub = profileEngine === 'dlss'
+    ? `${isAmdGpu() ? 'D4R' : 'DLSS'} Perf (K) · FG Off`
+    : `${fsrEngineLabel} Perf · FG Off`
+  const balSub = profileEngine === 'dlss'
+    ? `${isAmdGpu() ? 'D4R Bal (K)' : 'DLSS Qual (K)'} · 2× FG`
+    : `${fsrEngineLabel} Quality · 2× FG`
+  const fidSub = profileEngine === 'dlss'
+    ? `Series X · ${isAmdGpu() ? 'D4R' : 'DLSS'} Qual (K) · 2× FG`
+    : `Series X · ${fsrEngineLabel} Qual · 2× FG`
   const isPlaying = Boolean(process?.active && process.kind === 'play')
   const isRunning = Boolean(process?.active)
   const statusLabel = isPlaying ? t('Playing') : t('Ready to play')
@@ -1544,25 +1573,35 @@ function renderFefpHeroInner(): string {
     <div class="fefp-profiles-card">
       <div class="fefp-profiles-head">
         <span class="fefp-profiles-label">One-Click Profiles</span>
-        <button type="button" class="link-btn" data-jump-settings="graphics">
-          <span>${tx('All settings')}</span>${icons.arrowRight}
-        </button>
+        <div class="fefp-profiles-tools">
+          ${
+            showDlssChoice
+              ? `<div class="fefp-engine-switch" role="group" aria-label="Profile upscaler engine">
+                  <button type="button" class="fefp-engine-btn" data-profile-engine="fsr" aria-pressed="${profileEngine === 'fsr'}">${fsrEngineLabel}</button>
+                  <button type="button" class="fefp-engine-btn" data-profile-engine="dlss" aria-pressed="${profileEngine === 'dlss'}">${dlssEngineLabel}</button>
+                </div>`
+              : ''
+          }
+          <button type="button" class="link-btn" data-jump-settings="graphics">
+            <span>${tx('All settings')}</span>${icons.arrowRight}
+          </button>
+        </div>
       </div>
       <div class="fefp-profile-grid">
         <button type="button" class="fefp-profile-btn" data-play-profile="competitive" aria-pressed="${activeProfile === 'competitive'}">
           <span class="fefp-profile-dot is-crimson"></span>
           <strong>Competitive</strong>
-          <small>Lowest latency · FG Off</small>
+          <small>${esc(compSub)}</small>
         </button>
         <button type="button" class="fefp-profile-btn" data-play-profile="balanced" aria-pressed="${activeProfile === 'balanced'}">
           <span class="fefp-profile-dot is-emerald"></span>
           <strong>Balanced</strong>
-          <small>Quality · 2× FG · 60 cap</small>
+          <small>${esc(balSub)}</small>
         </button>
         <button type="button" class="fefp-profile-btn" data-play-profile="fidelity" aria-pressed="${activeProfile === 'fidelity'}">
           <span class="fefp-profile-dot is-pearl"></span>
           <strong>Max Fidelity</strong>
-          <small>Series X · Crisp + FG</small>
+          <small>${esc(fidSub)}</small>
         </button>
       </div>
     </div>`
@@ -1576,18 +1615,25 @@ function updateFefpHeroDeck(): void {
 function applyPlayProfile(profile: PlayProfileId): void {
   const nvidia = isNvidiaGpu()
   const amdLinux = isAmdGpu() && isLinuxHost()
-  const d4rReady = amdLinux && packages.some(p => p.id === 'd4r' && p.status !== 'Missing')
-  const bestUp = nvidia ? 'dlss' : d4rReady ? 'd4r' : 'fsr'
-  const bestGen = nvidia || d4rReady ? 'dlss' : 'fsr'
+  const engine = resolveProfileEngine()
+  const useDlss = engine === 'dlss' && (nvidia || amdLinux)
+  const targetUp = useDlss ? (nvidia ? 'dlss' : 'd4r') : 'fsr'
+  const targetGen = useDlss ? 'dlss' : 'fsr'
+  const engineTag = useDlss ? (nvidia ? 'DLSS' : 'D4R') : amdLinux ? 'FSR 4' : 'FSR'
 
   let launchDirty = false
-  if (amdLinux && !config.launch.fsr4Upgrade) {
+  if (amdLinux && !useDlss && !config.launch.fsr4Upgrade) {
     config.launch.fsr4Upgrade = true
     launchDirty = true
   }
 
+  pendingSettingWrites.upscaler = targetUp
+  if (useDlss) {
+    // Preset K is fast and sharp on both RTX and RDNA4 D4R without Model M's 4K overhead.
+    pendingSettingWrites.dlss_preset = 'K'
+  }
+
   if (profile === 'competitive') {
-    pendingSettingWrites.upscaler = bestUp
     pendingSettingWrites.upscaler_mode = 'performance'
     pendingSettingWrites.frame_generation = 'off'
     pendingSettingWrites.frame_rate = 'default'
@@ -1595,34 +1641,34 @@ function applyPlayProfile(profile: PlayProfileId): void {
     else pendingSettingWrites.reflex = 'boost'
     Object.assign(values, pendingSettingWrites)
     if (launchDirty) void saveConfig().catch(() => undefined)
-    void flushSettingWrites('Competitive')
+    void flushSettingWrites(`Competitive (${engineTag})`)
   } else if (profile === 'balanced') {
-    pendingSettingWrites.upscaler = bestUp
-    pendingSettingWrites.upscaler_mode = 'quality'
+    // On RDNA4 D4R at 4K output, Balanced (1264p internal) keeps base FPS high and latency crisp;
+    // FSR 4 and native RTX handle Quality cleanly.
+    pendingSettingWrites.upscaler_mode = useDlss && amdLinux ? 'balanced' : 'quality'
     pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = bestGen
+    pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
     if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
     else pendingSettingWrites.reflex = 'on'
     Object.assign(values, pendingSettingWrites)
     if (launchDirty) void saveConfig().catch(() => undefined)
-    void flushSettingWrites('Balanced')
+    void flushSettingWrites(`Balanced (${engineTag})`)
   } else {
     if (config.launch.console !== 'series-x') {
       config.launch.console = 'series-x'
       launchDirty = true
     }
-    pendingSettingWrites.upscaler = bestUp
     pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = bestGen === 'dlss' ? '3x' : '2x'
-    pendingSettingWrites.frame_generator = bestGen
+    pendingSettingWrites.frame_generation = '2x'
+    pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
     pendingSettingWrites.texture_detail = 'default'
     if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
     else pendingSettingWrites.reflex = 'on'
     Object.assign(values, pendingSettingWrites)
     if (launchDirty) void saveConfig('Series X').catch(() => undefined)
-    void flushSettingWrites('Max Fidelity')
+    void flushSettingWrites(`Max Fidelity (${engineTag})`)
   }
 
   refreshSettingsViewPreservingFocus()
@@ -4559,6 +4605,9 @@ function wireEvents(): void {
         drawSettingsTabContent()
         const canvas = el('canvas')
         if (canvas) canvas.scrollTop = 0
+      } else if (button.dataset.profileEngine) {
+        chosenProfileEngine = button.dataset.profileEngine as ProfileEngine
+        updateFefpHeroDeck()
       } else if (button.dataset.playProfile) {
         applyPlayProfile(button.dataset.playProfile as PlayProfileId)
       } else if (button.dataset.action) {

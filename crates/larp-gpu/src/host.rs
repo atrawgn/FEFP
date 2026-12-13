@@ -15083,8 +15083,11 @@ impl Host {
                     false
                 }
             };
+            // On Windows DWM, ALLOW_TEARING fails when the swap chain exceeds
+            // the monitor's dimensions in borderless; under Wine/Proton, Vulkan
+            // WSI scales natively so keeping tearing avoids FIFO queue latency.
             TEARING.store(
-                !no_tearing && !oversized && asked.is_ok() && tearing.as_bool(),
+                !no_tearing && (on_wine() || !oversized) && asked.is_ok() && tearing.as_bool(),
                 Ordering::Relaxed,
             );
             let desc = DXGI_SWAP_CHAIN_DESC1 {
