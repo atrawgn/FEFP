@@ -460,19 +460,32 @@ vodka_inhibit_idle_stop() {
   fi
 }
 
-# Succeeds when an AMD RX 9000 (RDNA 4 / FP8 WMMA) card is present.
-vodka_has_rdna4() {
-  local dev vendor id
+# Prints highest AMD RDNA generation present: rdna4, rdna3, rdna2, or other.
+vodka_amd_rdna_gen() {
+  local dev vendor id gen=0
   for dev in "${LARP_DRM_SYSFS:-/sys/class/drm}"/card*/device; do
     [[ -r "$dev/vendor" && -r "$dev/device" ]] || continue
-    vendor="$(<"$dev/vendor")"
-    id="$(<"$dev/device")"
+    vendor="$(tr -d '[:space:]' < "$dev/vendor")"
     [[ "${vendor,,}" == "0x1002" ]] || continue
+    id="$(( $(tr -d '[:space:]' < "$dev/device") ))"
     if (( id >= 0x7550 && id <= 0x759f )); then
-      return 0
+      (( gen < 4 )) && gen=4
+    elif (( (id >= 0x7440 && id <= 0x748f) || id == 0x15bf || id == 0x15c8 || id == 0x150e || id == 0x1586 || id == 0x1114 )); then
+      (( gen < 3 )) && gen=3
+    elif (( (id >= 0x73a0 && id <= 0x73ff) || (id >= 0x7420 && id <= 0x743f) || id == 0x163f || id == 0x164d || id == 0x1681 || id == 0x164e || id == 0x1506 || id == 0x1435 )); then
+      (( gen < 2 )) && gen=2
     fi
   done
-  return 1
+  case "$gen" in
+    4) printf 'rdna4\n' ;;
+    3) printf 'rdna3\n' ;;
+    2) printf 'rdna2\n' ;;
+    *) printf 'other\n' ;;
+  esac
+}
+
+vodka_has_rdna4() {
+  [[ "$(vodka_amd_rdna_gen)" == "rdna4" ]]
 }
 
 # Checks whether the D4R (DLSS on AMD Radeon) runtime in $1 is complete.
@@ -519,9 +532,12 @@ vodka_stage_d4r() {
 
 # Exports Vulkan/nvxrt env vars for D4R DLSS Frame Generation when kernels are present.
 vodka_enable_d4r_fg_env() {
-  local d4r_dir="$1" layer_dir="$1/d4r/fg/dlssg/layer" cache=""
+  local d4r_dir="$1" layer_dir="$1/d4r/fg/dlssg/layer" cache="" rdna_gen
+  rdna_gen="$(vodka_amd_rdna_gen)"
+  # DLSS-G requires RDNA 3/3.5 or RDNA 4; skip on RDNA 2.
+  [[ "$rdna_gen" == "rdna3" || "$rdna_gen" == "rdna4" ]] || return 0
   [[ -f "$d4r_dir/d4r/fg/dlssg/nvngx.dll_dlssg_host.dll" && -f "$d4r_dir/d4r/fg/dlssg/dlssg_host.ini" && -f "$layer_dir/nvxrt_layer.json" ]] || return 0
-  if vodka_has_rdna4 && [[ -d "$HOME/.cache/nvxrt" ]]; then
+  if [[ "$rdna_gen" == "rdna4" && -d "$HOME/.cache/nvxrt" ]]; then
     cache="$HOME/.cache/nvxrt"
   elif [[ -d "$HOME/.cache/nvxrt-gfx11" ]]; then
     cache="$HOME/.cache/nvxrt-gfx11"
@@ -536,10 +552,12 @@ vodka_enable_d4r_fg_env() {
   esac
   export NVXRT_ENABLE=1 NVXRT_CACHE="$cache" NVXRT_LOG="$d4r_dir/d4r/fg/dlssg/nvxrt.log"
   export NVXRT_TEX=hw NVXRT_ACC=fast NVXRT_SHADOW=b,c,r NVXRT_GROUPS="${NVXRT_GROUPS:-0}"
-  export D4R_ENGINE="${D4R_ENGINE:-1}"
-  if vodka_has_rdna4; then export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"; fi
   export D4R_FG_BACKEND=dlssg D4R_DLSSG_ENABLED=1
-  export D4R_FG_MODEL="${D4R_FG_MODEL:-lite}"
+  if [[ "$rdna_gen" == "rdna4" ]]; then
+    export D4R_FG_MODEL="${D4R_FG_MODEL:-full}"
+  else
+    export D4R_FG_MODEL="${D4R_FG_MODEL:-lite}"
+  fi
   if [[ "$D4R_FG_MODEL" == "full" ]]; then
     export D4R_DLSSG_LITE="${D4R_DLSSG_LITE:-0}"
   else

@@ -812,10 +812,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 "LARP_MOUSE_RAW_THREAD",
                 if config.launch.mouse_raw_thread { "1" } else { "0" },
             );
+        let rdna_gen = crate::runtimes::linux_amd_rdna_gen();
         if config.launch.fsr4_upgrade {
-            cmd.env("PROTON_FSR4_UPGRADE", "1");
+            match rdna_gen {
+                crate::runtimes::AmdRdnaGen::Rdna4 => {
+                    cmd.env("PROTON_FSR4_UPGRADE", "1");
+                }
+                crate::runtimes::AmdRdnaGen::Rdna3 => {
+                    // GE-Proton INT8 WMMA FSR 4 upgrade for RDNA 3 / 3.5.
+                    cmd.env("PROTON_FSR4_RDNA3_UPGRADE", "1");
+                }
+                // RDNA 2 has no FP8/WMMA FSR 4 path; stay on native FSR 3.1.6 cleanly.
+                crate::runtimes::AmdRdnaGen::Rdna2 | crate::runtimes::AmdRdnaGen::Other => {}
+            }
         }
-        if config.launch.radv_transfer_queue {
+        if config.launch.radv_transfer_queue
+            && !matches!(rdna_gen, crate::runtimes::AmdRdnaGen::Rdna2)
+        {
             cmd.env("RADV_EXPERIMENTAL", "transfer_queue");
         }
         if !config.launch.vkd3d_device_filter.trim().is_empty() {
@@ -1003,15 +1016,33 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 format!("{existing};nvcuda=b;nvapi64=n")
             };
             child.env("WINEDLLOVERRIDES", overrides);
-            // Use D4R's Vulkan cooperative-matrix engine for Preset K on RDNA4 (2.9 ms vs 9.2 ms ZLUDA)
-            // unless the user explicitly overrides via env.
+            let rdna_gen = crate::runtimes::linux_amd_rdna_gen();
             if std::env::var_os("D4R_ENGINE").is_none() {
                 child.env("D4R_ENGINE", "1");
             }
-            if crate::runtimes::linux_has_rdna4() && std::env::var_os("D4R_ENGINE_K").is_none() {
-                child.env("D4R_ENGINE_K", "1");
+            if std::env::var_os("D4R_ENGINE_K").is_none() {
+                // RDNA 4: Vulkan coop-matrix K (2.9 vs 9.2 ms ZLUDA).
+                // RDNA 3/3.5: native K kernels beat Vulkan engine (2.35 vs 3.59 ms).
+                // RDNA 2: v_dot2 engine K/E path.
+                let engine_k = match rdna_gen {
+                    crate::runtimes::AmdRdnaGen::Rdna3 => "0",
+                    _ => "1",
+                };
+                child.env("D4R_ENGINE_K", engine_k);
             }
-            if let Some(cache_dir) = crate::runtimes::d4r_dlssg_cache_dir(&d4r) {
+            // On RDNA 4, K/M/L run directly on the Vulkan engine (optimal VkImages),
+            // so disable D4R linear texture forcing to keep AMD DCC compression intact.
+            if rdna_gen == crate::runtimes::AmdRdnaGen::Rdna4
+                && std::env::var_os("VKD3D_D4R_LINEAR_TEXTURES").is_none()
+            {
+                child.env("VKD3D_D4R_LINEAR_TEXTURES", "0");
+            }
+            // DLSS-G requires RDNA 3/3.5 or RDNA 4; skip NVXRT layer on RDNA 2.
+            if matches!(
+                rdna_gen,
+                crate::runtimes::AmdRdnaGen::Rdna3 | crate::runtimes::AmdRdnaGen::Rdna4
+            ) && let Some(cache_dir) = crate::runtimes::d4r_dlssg_cache_dir(&d4r)
+            {
                 let layer_dir = d4r.join("d4r/fg/dlssg/layer");
                 let prev_layer = std::env::var("VK_ADD_LAYER_PATH").unwrap_or_default();
                 let layer_path = if prev_layer.is_empty() {
@@ -1027,9 +1058,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 } else {
                     format!("{prev_layers}:VK_LAYER_NVXRT_nvx")
                 };
-                // Default to NVIDIA FG Lite on Linux AMD: ~3x faster and ~150-200 MB less VRAM at 4K
-                // while keeping DLSS-G quality; users can set D4R_FG_MODEL=full to override.
-                let fg_model = std::env::var("D4R_FG_MODEL").unwrap_or_else(|_| "lite".to_owned());
+                // RDNA 4 runs Full DLSS-G fast (~2-3.5 ms) with razor-sharp optical flow;
+                // RDNA 3/3.5 defaults to FG Lite (3.3 vs 10.9 ms). Override via D4R_FG_MODEL.
+                let default_model = if rdna_gen == crate::runtimes::AmdRdnaGen::Rdna4 {
+                    "full"
+                } else {
+                    "lite"
+                };
+                let fg_model =
+                    std::env::var("D4R_FG_MODEL").unwrap_or_else(|_| default_model.to_owned());
                 let fg_lite = std::env::var("D4R_DLSSG_LITE").unwrap_or_else(|_| {
                     if fg_model.eq_ignore_ascii_case("full") { "0" } else { "1" }.to_owned()
                 });
@@ -1120,10 +1157,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child
         .env("LARP_RT", "hardware")
         .env(
-            "LARP_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
-        )
-        .env(
             "LARP_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
         )
@@ -1132,6 +1165,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.perf_overlay { "1" } else { "0" },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if launch.subrender_workers != 0 {
+        child.env(
+            "LARP_SUBRENDER_WORKERS",
+            launch.subrender_workers.to_string(),
+        );
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }

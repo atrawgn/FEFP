@@ -169,14 +169,21 @@ fn look() -> (Option<Figures>, u64) {
     (l.figures, l.heaps)
 }
 
-/// Under Wine/Proton (`vkd3d-proton` + RADV), DXGI reports ~99.5% of physical
-/// VRAM as `system` budget (unlike Windows WDDM, which reserves ~10-15% for the
-/// OS/driver). Reserve 10% headroom automatically (18% when D4R's CUDA/Vulkan
-/// runtime holds untracked weights/scratch buffers) when no explicit
-/// `--card-budget` is set so AMDGPU TTM never thrashes VRAM pages over PCIe.
+/// Adapts the card's effective VRAM budget to whatever GPU is installed (6 GB
+/// through 32 GB+): DXGI reports the adapter's real `system` budget each frame.
+/// Under Wine/Proton (`vkd3d-proton` + RADV), reserve a clamped proportional
+/// margin for desktop/compositor/driver overhead (and extra Vulkan/DLSS-G
+/// scratch buffers when D4R is active) so small cards stay safe without
+/// wasting gigabytes on 20-24 GB cards.
 pub(crate) fn effective_budget(system: u64, asked: u64, on_wine: bool, d4r_active: bool) -> u64 {
+    const MIB: u64 = 1 << 20;
     let base = if on_wine {
-        if d4r_active { system / 100 * 80 } else { system / 10 * 9 }
+        let reserve = if d4r_active {
+            (system / 100 * 16).clamp(1280 * MIB, 2304 * MIB)
+        } else {
+            (system / 100 * 8).clamp(640 * MIB, 1280 * MIB)
+        };
+        system.saturating_sub(reserve).max(system / 2)
     } else {
         system
     };
@@ -811,10 +818,22 @@ mod tests {
 
     #[test]
     fn wine_reserves_vram_headroom_and_hard_over_reaches_level_3() {
+        const MIB: u64 = 1 << 20;
+        let eight_gb = 8 * GIB;
+        let twelve_gb = 12 * GIB;
         let sixteen_gb = 16 * GIB;
+        let twenty_four_gb = 24 * GIB;
+        // Native Windows uses full WDDM budget.
         assert_eq!(effective_budget(sixteen_gb, 0, false, false), sixteen_gb);
-        assert_eq!(effective_budget(sixteen_gb, 0, true, false), sixteen_gb / 10 * 9);
-        assert_eq!(effective_budget(sixteen_gb, 0, true, true), sixteen_gb / 100 * 80);
+        // Wine adapts proportionally per card size without wasting VRAM on 24 GB cards.
+        assert_eq!(effective_budget(eight_gb, 0, true, false), eight_gb - (eight_gb / 100 * 8));
+        assert_eq!(effective_budget(twelve_gb, 0, true, false), twelve_gb - (twelve_gb / 100 * 8));
+        assert_eq!(effective_budget(sixteen_gb, 0, true, false), sixteen_gb - 1280 * MIB);
+        assert_eq!(effective_budget(twenty_four_gb, 0, true, false), twenty_four_gb - 1280 * MIB);
+        // D4R reserves extra headroom, capped at 2304 MiB on 16-24 GB cards.
+        assert_eq!(effective_budget(eight_gb, 0, true, true), eight_gb - (eight_gb / 100 * 16));
+        assert_eq!(effective_budget(sixteen_gb, 0, true, true), sixteen_gb - 2304 * MIB);
+        assert_eq!(effective_budget(twenty_four_gb, 0, true, true), twenty_four_gb - 2304 * MIB);
         assert_eq!(effective_budget(sixteen_gb, 12 * GIB, true, true), 12 * GIB);
         let mut p = Pressure::default();
         const HARD: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: true };

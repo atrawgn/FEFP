@@ -781,10 +781,37 @@ fn emit_d4r_progress(app: &AppHandle, message: &str, bytes: u64, total: Option<u
 }
 
 #[cfg(target_os = "linux")]
-pub fn linux_has_rdna4() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AmdRdnaGen {
+    Other = 0,
+    Rdna2 = 2,
+    Rdna3 = 3,
+    Rdna4 = 4,
+}
+
+#[cfg(target_os = "linux")]
+pub fn classify_amd_pci_id(id: u32) -> AmdRdnaGen {
+    match id {
+        // RDNA 4 (gfx12xx): RX 9060 / 9070 series
+        0x7550..=0x759f => AmdRdnaGen::Rdna4,
+        // RDNA 3 / 3.5 (gfx11xx): RX 7600-7900 series + Phoenix/Hawk/Strix/Krackan APUs
+        0x7440..=0x748f | 0x15bf | 0x15c8 | 0x150e | 0x1586 | 0x1114 => AmdRdnaGen::Rdna3,
+        // RDNA 2 (gfx103x): RX 6400-6950 series + Steam Deck / Rembrandt / Raphael / Mendocino APUs
+        0x73a0..=0x73ff | 0x7420..=0x743f | 0x163f | 0x164d | 0x1681 | 0x164e | 0x1506 | 0x1435 => {
+            AmdRdnaGen::Rdna2
+        }
+        _ => AmdRdnaGen::Other,
+    }
+}
+
+/// Detects the highest AMD RDNA generation present on the system (prefers a
+/// discrete RDNA 3/4 card over an integrated RDNA 2 Ryzen iGPU).
+#[cfg(target_os = "linux")]
+pub fn linux_amd_rdna_gen() -> AmdRdnaGen {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
-        return false;
+        return AmdRdnaGen::Other;
     };
+    let mut best = AmdRdnaGen::Other;
     for entry in entries.flatten() {
         let dev = entry.path().join("device");
         let Ok(vendor) = fs::read_to_string(dev.join("vendor")) else {
@@ -797,13 +824,16 @@ pub fn linux_has_rdna4() -> bool {
             continue;
         };
         let hex = id_str.trim().trim_start_matches("0x").trim_start_matches("0X");
-        if let Ok(id) = u32::from_str_radix(hex, 16)
-            && (0x7550..=0x759f).contains(&id)
-        {
-            return true;
+        if let Ok(id) = u32::from_str_radix(hex, 16) {
+            best = best.max(classify_amd_pci_id(id));
         }
     }
-    false
+    best
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_has_rdna4() -> bool {
+    linux_amd_rdna_gen() == AmdRdnaGen::Rdna4
 }
 
 #[cfg(target_os = "linux")]
@@ -1264,5 +1294,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d4r_dlssg_cache_dir(temp.path()), Some(cache));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn classifies_rdna2_rdna3_and_rdna4_pci_ids() {
+        assert_eq!(classify_amd_pci_id(0x73bf), AmdRdnaGen::Rdna2); // RX 6800 XT
+        assert_eq!(classify_amd_pci_id(0x163f), AmdRdnaGen::Rdna2); // Steam Deck Van Gogh
+        assert_eq!(classify_amd_pci_id(0x744c), AmdRdnaGen::Rdna3); // RX 7900 XTX
+        assert_eq!(classify_amd_pci_id(0x15bf), AmdRdnaGen::Rdna3); // Radeon 780M
+        assert_eq!(classify_amd_pci_id(0x150e), AmdRdnaGen::Rdna3); // Radeon 890M (RDNA 3.5)
+        assert_eq!(classify_amd_pci_id(0x7550), AmdRdnaGen::Rdna4); // RX 9070 / 9070 XT
+        assert_eq!(classify_amd_pci_id(0x7590), AmdRdnaGen::Rdna4); // RX 9060 XT
+        assert!(AmdRdnaGen::Rdna4 > AmdRdnaGen::Rdna3 && AmdRdnaGen::Rdna3 > AmdRdnaGen::Rdna2);
     }
 }

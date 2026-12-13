@@ -686,10 +686,15 @@ fn threads() -> usize {
 
 fn start() {
     let n = threads();
-    let boost_prio = !matches!(
-        std::env::var("LARP_THIN_PRIORITY").ok().as_deref().map(str::trim),
-        Some("0" | "normal" | "off" | "NORMAL" | "OFF")
-    );
+    let cpus = std::thread::available_parallelism().map_or(16, |c| c.get());
+    // On <=12-thread (4-6 core) CPUs, keeping translators at normal priority
+    // prevents 6 ABOVE_NORMAL threads from starving the game's city simulation
+    // and render threads during 15k+ draw bursts.
+    let boost_prio = match std::env::var("LARP_THIN_PRIORITY").ok().as_deref().map(str::trim) {
+        Some("1" | "on" | "high" | "ON" | "HIGH") => true,
+        Some("0" | "normal" | "off" | "NORMAL" | "OFF") => false,
+        _ => cpus > 12,
+    };
     let fast_cores = matches!(
         std::env::var("LARP_THIN_CORES").ok().as_deref().map(str::trim),
         Some("1" | "fast" | "pcores" | "FAST" | "PCORES")

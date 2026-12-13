@@ -1894,9 +1894,16 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
-/// Steady worker count: three quarters of logical processors, capped by RAM.
+/// Steady worker count during live gameplay: capped tighter on <=12-thread
+/// (4-6 core) CPUs so background PSO compiles never starve city FPS while
+/// startup menu holds (`hold_workers_for`) still burst to full CPU.
 fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
-    (logical * 3 / 4).clamp(2, 24).min(memory_cap(ram_gib)).max(2)
+    let cpu_cap = if logical <= 12 {
+        (logical / 3).clamp(2, 4)
+    } else {
+        (logical * 3 / 4).clamp(2, 24)
+    };
+    cpu_cap.min(memory_cap(ram_gib)).max(2)
 }
 
 /// Startup menu-hold burst worker count: up to 100% of logical processors
@@ -2416,8 +2423,9 @@ mod tests {
         // 16 GB PCs cap at 4 workers even on high-core CPUs.
         assert_eq!(default_workers_for(16, Some(15)), 4);
         assert_eq!(hold_workers_for(16, Some(15)), 4);
-        // 32 GB, 12-thread PC: capped at 8 workers (both steady and hold) to avoid RAM exhaustion (#239).
-        assert_eq!(default_workers_for(12, Some(31)), 8);
+        // 32 GB, 12-thread (6C/12T) PC: 4 steady in-world so background PSO
+        // compiles never starve city simulation, bursting to 8 during startup hold.
+        assert_eq!(default_workers_for(12, Some(31)), 4);
         assert_eq!(hold_workers_for(12, Some(31)), 8);
         // 64 GB, 16-thread PC: 12 steady, 16 during startup menu hold.
         assert_eq!(default_workers_for(16, Some(63)), 12);

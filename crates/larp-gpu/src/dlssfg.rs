@@ -2157,7 +2157,7 @@ pub(crate) fn present(
     let before = p.sent;
     p.show(host, Shown::Generated(0));
     p.note_frame_fence();
-    if generator == Generator::Fsr && midframe_on() {
+    if midframe_on() {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
         if p.sent > before {
@@ -2167,9 +2167,6 @@ pub(crate) fn present(
             MIDFRAME_TARGET.store(0, Release);
         }
     } else {
-        // D4R DLSS-G runs heavier optical-flow shaders than FSR FG; using clean
-        // fence-anchored midpoint pacing avoids `mid_armed`'s 1.5x safety delay
-        // that caused back-to-back catch_up bursts (1.4ms / 70ms judder).
         MIDFRAME_TARGET.store(0, Release);
     }
     p.anchor = pace_from_made().then_some((p.sent, now));
@@ -2660,7 +2657,7 @@ fn pacer() {
                             *at += took;
                         }
                     } else {
-                        let safety = since + p.interval.mul_f32(1.5);
+                        let safety = since + p.interval.mul_f32(1.15);
                         for (at, _) in p.waiting.iter_mut() {
                             *at = safety;
                         }

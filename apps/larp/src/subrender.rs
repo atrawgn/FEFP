@@ -740,14 +740,24 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
+/// Default recording threads scaled to logical CPU count so 4-6 core CPUs do
+/// not oversubscribe alongside thin-list translators and city simulation.
+fn recommended_workers(cpus: usize, most: usize) -> usize {
+    let target = match cpus {
+        0..=8 => BUILT,
+        9..=12 => 6,
+        13..=16 => 7,
+        _ => most,
+    };
+    target.min(most)
+}
+
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else scaled to CPU thread count (6 on
-/// <=12-thread CPUs so 8 recorders + thin translators do not starve city
-/// simulation, `most` on 16+ thread CPUs).
+/// `LARP_SUBRENDER_WORKERS` asks for, else scaled to CPU thread count.
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
         let cpus = std::thread::available_parallelism().map_or(16, |n| n.get());
-        let target = if cpus <= 12 { most.min(6) } else { most };
+        let target = recommended_workers(cpus, most);
         return (target > BUILT).then_some(target);
     };
     match text.trim().parse::<usize>() {

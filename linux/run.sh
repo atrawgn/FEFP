@@ -138,8 +138,12 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
   if [[ -n "$AMD_FILTER" ]]; then
     export VKD3D_FILTER_DEVICE_NAME="$AMD_FILTER"
   fi
+  AMD_RDNA_GEN="$(vodka_amd_rdna_gen)"
   if vodka_proton_has_fsr4 "$PROTON_DIR"; then
-    export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+    case "$AMD_RDNA_GEN" in
+      rdna4) export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}" ;;
+      rdna3) export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}" ;;
+    esac
   fi
   if [[ -z "${LARP_FSR_PATH:-}" ]]; then
     for fsr_cand in "$REPO_ROOT/fsr" "$REPO_ROOT/bin/fsr" "$LARP_LINUX_FSR_DIR" "$HOME/.local/share/larp/fsr"; do
@@ -150,7 +154,7 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
       fi
     done
   fi
-  if [[ "${LARP_RADV_TRANSFER_QUEUE:-1}" == "1" ]]; then
+  if [[ "${LARP_RADV_TRANSFER_QUEUE:-1}" == "1" && "$AMD_RDNA_GEN" != "rdna2" ]]; then
     case ",${RADV_EXPERIMENTAL:-}," in
       *,transfer_queue,*) ;;
       ,,) export RADV_EXPERIMENTAL="transfer_queue" ;;
@@ -171,7 +175,18 @@ vodka_stage_d4r "$(dirname "$VODKA_EXE")" "$LARP_LINUX_D4R_DIR" "$D4R_STAGED" "$
 if [[ "$D4R_STAGED" -eq 1 ]]; then
   export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}nvcuda=b;nvapi64=n"
   export D4R_ENGINE="${D4R_ENGINE:-1}"
-  if vodka_has_rdna4; then export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"; fi
+  case "${AMD_RDNA_GEN:-other}" in
+    rdna4)
+      export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"
+      export VKD3D_D4R_LINEAR_TEXTURES="${VKD3D_D4R_LINEAR_TEXTURES:-0}"
+      ;;
+    rdna3)
+      export D4R_ENGINE_K="${D4R_ENGINE_K:-0}"
+      ;;
+    *)
+      export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"
+      ;;
+  esac
   vodka_enable_d4r_fg_env "$LARP_LINUX_D4R_DIR"
 fi
 

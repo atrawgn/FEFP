@@ -104,7 +104,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             perf_overlay: false,
             hide_pipeline_banner: false,
@@ -367,10 +367,12 @@ impl Config {
         if migrated_from_legacy && config.theme.preset == "ember" && config.theme.colors.is_empty() {
             config.theme.preset = "sumud".into();
         }
-        let clamped = config.launch.subrender_workers.clamp(5, 8);
-        if clamped != config.launch.subrender_workers {
-            config.launch.subrender_workers = clamped;
-            dirty = true;
+        if config.launch.subrender_workers != 0 {
+            let clamped = config.launch.subrender_workers.clamp(5, 8);
+            if clamped != config.launch.subrender_workers {
+                config.launch.subrender_workers = clamped;
+                dirty = true;
+            }
         }
         if config.launch.rt != "hardware" {
             config.launch.rt = "hardware".into();
@@ -463,8 +465,8 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            options.subrender_workers == 0 || (5..=8).contains(&options.subrender_workers),
+            "Subrender workers must be Auto (0) or between 5 and 8"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),

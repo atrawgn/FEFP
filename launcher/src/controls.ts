@@ -227,7 +227,7 @@ export const launchFields: LaunchFieldMeta[] = [
     label: 'Rendering threads',
     description: 'CPU threads used for rendering. Choose 5 to 8.',
     control: 'select',
-    choices: pairChoices('5', '6', '7', '8'),
+    choices: [['0', 'Auto'], ...pairChoices('5', '6', '7', '8')],
   },
   {
     key: 'dlssPreset',
