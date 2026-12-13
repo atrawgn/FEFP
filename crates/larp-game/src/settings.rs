@@ -83,6 +83,9 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Dynamic city smoothness target FPS (`larp_hle::population`): automatically
+    /// trims crowd & traffic density live when real FPS drops below target.
+    CitySmoothness,
 }
 
 impl Target {
@@ -110,6 +113,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::HudCorner => Some("top-left"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::CitySmoothness => Some("off"),
         }
     }
 
@@ -136,7 +140,8 @@ impl Target {
             | Target::Hdr
             | Target::HudCorner
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::CitySmoothness => false,
         }
     }
 }
@@ -683,6 +688,22 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "city_smoothness",
+        page: Page::Picture,
+        label: "City smoothness guard",
+        about: "Auto-trims crowd and traffic density down to 40% during dense city CPU dips to hold your target real FPS, then restores them smoothly.",
+        target: Target::CitySmoothness,
+        choices: &[
+            c("off", 0.0),
+            c("30fps", 30.0),
+            c("40fps", 40.0),
+            c("45fps", 45.0),
+            c("60fps", 60.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_CITY_SMOOTHNESS"),
     },
     Setting {
         key: "scaling_mode",

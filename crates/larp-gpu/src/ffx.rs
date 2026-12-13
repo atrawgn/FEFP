@@ -82,6 +82,27 @@ impl Resource {
     };
 }
 
+const _: () = {
+    assert!(std::mem::size_of::<Resource>() == 0x30);
+    assert!(std::mem::offset_of!(Resource, state) == 0x28);
+};
+
+/// `FfxApiResourceState` bits as legacy D3D12 resource states (`ffxGetDX12StateFromResourceState`).
+pub(crate) fn legacy_state(state: u32) -> u32 {
+    const MAP: [(u32, u32); 9] = [
+        (STATE_UNORDERED_ACCESS, 0x8),
+        (STATE_COMPUTE_READ, 0x40),
+        (1 << 3, 0x80),   // pixel read
+        (1 << 4, 0x800),  // copy source
+        (1 << 5, 0x400),  // copy destination
+        (1 << 6, 0x200),  // indirect argument
+        (1 << 8, 0x4),    // render target
+        (1 << 9, 0x10),   // depth attachment
+        (1 << 0, 0),      // common
+    ];
+    MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
+}
+
 /// `ffxApiGetSurfaceFormatDX12`: a DXGI format as the runtime names it
 /// (0, unknown, for the ones it has none for).
 pub fn surface_format(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> u32 {

@@ -103,6 +103,15 @@ static NOT_USED: OnceLock<String> = OnceLock::new();
 /// Tile edge used by the title's spatial filters and sixteenth-size targets.
 const GRID: i32 = 16;
 
+/// Whether `upscaler` is loaded and ready to answer in this run (without
+/// lazily loading XeSS when polled from the F10 settings menu).
+pub fn is_ready(upscaler: u32) -> bool {
+    match upscaler {
+        XESS => crate::xess::loaded(),
+        _ => ready(upscaler),
+    }
+}
+
 /// Whether `upscaler` can answer in this run.
 fn ready(upscaler: u32) -> bool {
     match upscaler {
@@ -242,6 +251,16 @@ pub(crate) fn hud_tag() -> Option<String> {
             name(active).to_owned()
         });
     }
+    if active == FSR
+        && let Some(ver) = crate::fsr::version()
+    {
+        return Some(format!("FSR {ver}"));
+    }
+    if active == XESS
+        && let Some(ver) = crate::xess::version()
+    {
+        return Some(format!("XeSS {ver}"));
+    }
     Some(name(active).to_owned())
 }
 
@@ -292,8 +311,12 @@ pub fn status() -> String {
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
     if matches!(asked, DLSS | FSR | XESS | D4R) && !ready(asked) {
-        let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
-        said.push(format!("{} not there: {why}.", name(asked)));
+        if asked == D4R {
+            said.push("D4R is not loaded in this session — save & restart (Apply tab or FEFP Launcher) to load D4R.".to_owned());
+        } else {
+            let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
+            said.push(format!("{} not there: {why}.", name(asked)));
+        }
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
@@ -1893,6 +1916,40 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
     crate::resource::host_resource(resource)
 }
 
+/// Transitions any title upscaler resources whose `FfxApiResource.state` does not
+/// already include `COMPUTE_READ` (inputs — notably the reactive mask left in UAV
+/// by the title's mask pass) or `UNORDERED_ACCESS` (output) so DLSS/D4R and XeSS
+/// read flushed, layout-valid data on RADV/vkd3d-proton, returning the list to
+/// restore after dispatch.
+fn transition_dispatch_resources(
+    list: &crate::host::HostList,
+    desc: *const u8,
+    slots: &[(usize, bool)],
+) -> Vec<(This, u32, u32)> {
+    let mut moved = Vec::new();
+    for &(offset, is_output) in slots {
+        let res = read::<usize>(desc, offset) as This;
+        if res.is_null() || crate::resource::host_side(res).is_none() {
+            continue;
+        }
+        let state = read::<u32>(desc, offset + 0x28);
+        let need = if is_output { crate::ffx::STATE_UNORDERED_ACCESS } else { crate::ffx::STATE_COMPUTE_READ };
+        if state & need == 0 {
+            let from = crate::ffx::legacy_state(state);
+            let to = crate::ffx::legacy_state(need);
+            crate::barriers::title_transition(list, res as usize, u32::MAX, from, to);
+            moved.push((res, from, to));
+        }
+    }
+    moved
+}
+
+fn restore_dispatch_resources(list: &crate::host::HostList, moved: &[(This, u32, u32)]) {
+    for &(res, from, to) in moved {
+        crate::barriers::title_transition(list, res as usize, u32::MAX, to, from);
+    }
+}
+
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
@@ -1919,7 +1976,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
     let reactive = resource(0xD8);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
-    if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
+    if ctx.fsr.is_none() && ctx.xess.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
     }
     let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
@@ -1927,7 +1984,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
     let frame_ms: f32 = read(desc, 0x190);
     let pre_exposure: f32 = read(desc, 0x194);
-    let reset = read::<u8>(desc, 0x198) != 0;
+    let title_reset = read::<u8>(desc, 0x198) != 0;
+    let planes: [f32; 2] = [read(desc, 0x19C), read(desc, 0x1A0)];
+    let fov: f32 = read(desc, 0x1A4);
+    let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+    let auto_reset = crate::dlssfg::upscaler_camera_cut(frame_ms, planes, fov, depth_inverted, title_reset);
+    let reset = title_reset || auto_reset;
     let dispatch_flags: u32 = read(desc, 0x1AC);
     if dispatch_flags != 0 && ctx.fsr.is_none() && ctx.xess.is_none() {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -1979,18 +2041,28 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         frame_ms,
     );
     if let Some(fsr) = &ctx.fsr {
-        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list, auto_reset);
     }
+    const DISPATCH_SLOTS: [(usize, bool); 6] = [
+        (0x18, false),
+        (0x48, false),
+        (0x78, false),
+        (0xA8, false),
+        (0xD8, false),
+        (0x138, true),
+    ];
     if let Some(xess) = &ctx.xess {
         let mut code = FFX_ERROR;
         let mut ran = false;
         crate::list::with_state(title_list, |list, state| {
             ran = true;
+            let moved = transition_dispatch_resources(list, desc, &DISPATCH_SLOTS);
             let asked = crate::xess::Dispatch {
                 color,
                 depth,
                 vectors,
                 exposure,
+                reactive,
                 output: out,
                 jitter,
                 vectors_scale: scale,
@@ -1999,7 +2071,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 pre_exposure,
                 reset,
             };
-            if crate::xess::dispatch(xess, list, state, &asked).is_err() {
+            let ok = crate::xess::dispatch(xess, list, state, &asked).is_ok();
+            restore_dispatch_resources(list, &moved);
+            if !ok {
                 return;
             }
             code = FFX_OK;
@@ -2013,10 +2087,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     upscale,
                     vectors_scale: scale,
                     jitter,
+                    frame_ms,
                     reset,
-                    planes: [read(desc, 0x19C), read(desc, 0x1A0)],
-                    fov: read(desc, 0x1A4),
-                    depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
+                    planes,
+                    fov,
+                    depth_inverted,
                     vectors_jittered: ctx.flags & FFX_MV_JITTERED != 0,
                     vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
                 },
@@ -2040,10 +2115,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed) + 1;
     crate::list::with_state(title_list, |list, state| {
         ran = true;
+        // Flush and transition any title inputs left in UAV (notably the reactive mask) before DLSS/D4R reads them.
+        let moved = transition_dispatch_resources(list, desc, &DISPATCH_SLOTS);
         // The colour's host copy once, for the upscaler and Ray Reconstruction both.
         let color_res = input_resource(list, title_color).cloned();
         let found = (color_res.as_ref().map(Interface::as_raw), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
+            restore_dispatch_resources(list, &moved);
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
@@ -2068,9 +2146,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let native_output = BUDGETED_OUTPUT.get().copied().filter(|_| f32::from_bits(selection() as u32) == 1.0);
         let request = feature_request(crate::console::current(), native_output, ctx.max_render, render, upscale, auto_exposure);
         let hdr = ctx.flags & FFX_HDR != 0;
-        let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
-        let fov = read(desc, 0x1A4);
-        let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
         let sharpen_src = crate::sharpen::prepare_dlss_target(out, hdr);
         let dlss_out = sharpen_src.as_ref().map_or(out, |(r, _, _)| {
             list.keep(r);
@@ -2152,6 +2227,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 if made {
                     state.after_foreign(list);
                 }
+                restore_dispatch_resources(list, &moved);
                 return;
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
@@ -2191,6 +2267,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if let Some((src, strength, mode)) = sharpen_src {
                 crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
             }
+        }
+        restore_dispatch_resources(list, &moved);
+        if code == FFX_OK {
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(
@@ -2203,6 +2282,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     upscale,
                     vectors_scale: scale,
                     jitter,
+                    frame_ms,
                     reset,
                     planes,
                     fov,

@@ -936,4 +936,9 @@ export default {
   'F9 HUD corner': 'Esquina del HUD F9',
   'Corner where the F9 performance telemetry card appears in-game.': 'Esquina donde aparece la tarjeta de rendimiento F9 en el juego.',
   'Obsidian, crimson & heritage emerald': 'Obsidiana, carmesí y esmeralda',
+  'Only when Upscaler is set to D4R (DLSS).': 'Solo cuando el escalador está configurado en D4R (DLSS).',
+  'D4R Linear Lighting (Preset K)': 'Iluminación lineal D4R (Preset K)',
+  'Blends bright highlights (neon, headlights, windows) in linear light on D4R Preset K (~0.02 ms at 4K).': 'Combina reflejos brillantes (neón, faros, ventanas) en luz lineal con D4R Preset K (~0,02 ms en 4K).',
+  'Automatically trims crowds and traffic during heavy city CPU dips to hold your target real FPS.': 'Reduce automáticamente multitudes y tráfico durante caídas de CPU en ciudad para mantener los FPS reales objetivo.',
+  'City smoothness guard': 'Protector de fluidez en ciudad',
 } satisfies Record<string, string>

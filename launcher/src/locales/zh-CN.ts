@@ -1190,4 +1190,9 @@ export default {
   'F9 HUD corner': 'F9 监控角位',
   'Corner where the F9 performance telemetry card appears in-game.': '游戏内 F9 性能监控面板显示的位置。',
   'Obsidian, crimson & heritage emerald': '黑曜石、绯红与祖母绿',
+  'Only when Upscaler is set to D4R (DLSS).': '仅当超分辨率设为 D4R (DLSS) 时可用。',
+  'D4R Linear Lighting (Preset K)': 'D4R 线性光照 (预设 K)',
+  'Blends bright highlights (neon, headlights, windows) in linear light on D4R Preset K (~0.02 ms at 4K).': '在 D4R 预设 K 下于线性光照空间混合高亮细节（霓虹、车灯、窗户），4K 下约 0.02 毫秒。',
+  'Automatically trims crowds and traffic during heavy city CPU dips to hold your target real FPS.': '在繁华城区 CPU 帧率骤降时自动削减行人及车流密度，以维持目标原生帧率。',
+  'City smoothness guard': '城区流畅度守护',
 } satisfies Record<string, string>

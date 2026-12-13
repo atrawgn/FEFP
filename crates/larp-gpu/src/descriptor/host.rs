@@ -4057,16 +4057,36 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
     Some(texture.clone())
 }
 
+/// Resolves whether `view` targets a buffer without dereferencing the raw title
+/// resource pointer when `is_buffer_override` is supplied (used during `Kept::drop`
+/// after the title may have already freed the underlying resource).
+fn resolve_view_is_buffer(r: usize, desc: Option<[u32; 10]>, is_buffer_override: Option<bool>) -> bool {
+    if let Some(is_buf) = is_buffer_override {
+        return is_buf || desc.is_some_and(|d| d[1] == 1);
+    }
+    crate::resource::buffer_bytes(r as crate::object::This).is_some() || desc.is_some_and(|d| d[1] == 1)
+}
+
 /// A null view of the kind `view` is, for a slot whose view the host
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
 pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    null_for_kind(view, None, at);
+}
+
+/// Like [`null_for`], for `Kept::drop` where the title's `Resource` pointer inside
+/// `view` may already have been freed: uses the cached `is_texture` flag instead of
+/// dereferencing `*r`.
+pub(super) fn null_for_dropped(view: &View, is_texture: bool, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    null_for_kind(view, Some(!is_texture), at);
+}
+
+fn null_for_kind(view: &View, is_buffer_override: Option<bool>, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
-    let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
     let (buffer, dimension) = match view {
         View::Unordered(r, _, desc) => (
-            is_buffer(r) || desc.is_some_and(|d| d[1] == 1),
+            resolve_view_is_buffer(*r, *desc, is_buffer_override),
             desc.map(|d| d[1]),
         ),
         View::Placed(true, resource, desc) => (resource[0] == 1, Some(desc[1])),
@@ -4074,7 +4094,7 @@ pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
         // a null 2D view where the shader expects a buffer is a mismatch
         // the hardware does not survive in general (GPU-based validation
         // reports it).
-        View::Shader(r, desc) if is_buffer(r) || desc.is_some_and(|d| d[1] == 1) => {
+        View::Shader(r, desc) if resolve_view_is_buffer(*r, *desc, is_buffer_override) => {
             return null_buffer_view(at);
         }
         View::Placed(false, resource, _) if resource[0] == 1 => return null_buffer_view(at),
@@ -4344,5 +4364,17 @@ mod tests {
         assert_eq!(s.clear_range_count(3, 4), 1);
         assert_eq!(s.take(1), Some(3));
         assert_eq!(s.take(1), None);
+    }
+
+    #[test]
+    fn resolve_view_is_buffer_override_never_dereferences_dangling_resource() {
+        // An unmapped/dangling title resource address must never be touched when
+        // `Kept::drop` passes `Some(!self.is_texture)`.
+        const DANGLING: usize = 0xDEAD_BEEF_usize;
+        assert!(!resolve_view_is_buffer(DANGLING, None, Some(false)));
+        assert!(resolve_view_is_buffer(DANGLING, None, Some(true)));
+        let mut buf_desc = [0u32; 10];
+        buf_desc[1] = 1; // D3D12_SRV/UAV_DIMENSION_BUFFER
+        assert!(resolve_view_is_buffer(DANGLING, Some(buf_desc), Some(false)));
     }
 }

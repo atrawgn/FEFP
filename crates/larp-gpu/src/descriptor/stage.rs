@@ -980,7 +980,7 @@ impl Drop for Kept {
         if self.staged.resource.is_some()
             && let Some(heap) = heap()
         {
-            super::host::null_for(&self.view, cpu(heap, self.staged.slot));
+            super::host::null_for_dropped(&self.view, self.is_texture, cpu(heap, self.staged.slot));
             super::host::write_shift(heap.shifts.as_deref(), heap.base + self.staged.slot, 0);
         }
     }

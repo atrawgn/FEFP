@@ -237,6 +237,17 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [['default', 'Default (K)'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
   },
   {
+    key: 'd4rLinearLighting',
+    label: 'D4R Linear Lighting (Preset K)',
+    description: 'Blends bright highlights (neon, headlights, windows) in linear light on D4R Preset K (~0.02 ms at 4K).',
+    control: 'select',
+    choices: [
+      ['off', 'Off (Default)'],
+      ['half', 'Half (Balanced highlights)'],
+      ['full', 'Full (Max highlight brightness)'],
+    ],
+  },
+  {
     key: 'dlssInt8',
     label: 'DLSS INT8 Acceleration (RTX 20/30)',
     description: 'Speeds up DLSS on RTX 20 and 30 series cards. Replaces the frame generation unlocker when active.',
@@ -480,13 +491,14 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density', 'city_smoothness']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
   'dlss_preset',
+  'd4rLinearLighting',
   'ray_reconstruction',
   'upscaler_sharpening',
   'frame_generation',
@@ -550,6 +562,7 @@ export const friendlyDescriptions: Record<string, string> = {
   draw_scale: 'Lower this to show fewer distant objects and improve FPS.',
   crowd_density: 'Fewer pedestrians can improve FPS in busy areas.',
   traffic_density: 'Fewer vehicles can improve FPS in busy areas.',
+  city_smoothness: 'Automatically trims crowds and traffic during heavy city CPU dips to hold your target real FPS.',
   gamma: 'Adjusts brightness in shadows and midtones.',
   scaling_mode: 'Sets the render resolution when upscaling is off.',
   taa: 'Smooths jagged edges over several frames.',

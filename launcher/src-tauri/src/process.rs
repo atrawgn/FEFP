@@ -1030,6 +1030,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 };
                 child.env("D4R_ENGINE_K", engine_k);
             }
+            if std::env::var_os("D4R_ENGINE_K_LINEAR_LIGHTING").is_none()
+                && matches!(launch.d4r_linear_lighting.as_str(), "half" | "full")
+            {
+                child.env("D4R_ENGINE_K_LINEAR_LIGHTING", &launch.d4r_linear_lighting);
+            }
             // On RDNA 4, K/M/L run directly on the Vulkan engine (optimal VkImages),
             // so disable D4R linear texture forcing to keep AMD DCC compression intact.
             if rdna_gen == crate::runtimes::AmdRdnaGen::Rdna4

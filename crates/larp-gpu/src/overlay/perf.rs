@@ -757,7 +757,11 @@ mod sampler {
         } else {
             let each = crate::dlssfg::generated_each();
             (each > 0).then(|| {
-                let kind = crate::dlssfg::running().map_or("FG", |g| g.name());
+                let kind = match crate::dlssfg::running() {
+                    Some(crate::dlssfg::Generator::Dlss) if !crate::streamline::active() => "D4R-G",
+                    Some(g) => g.name(),
+                    None => "FG",
+                };
                 format!("{kind} {}x", each + 1)
             })
         };

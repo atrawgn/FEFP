@@ -496,6 +496,8 @@ pub(crate) struct Dispatched {
     pub vectors_scale: [f32; 2],
     /// As passed to the upscaler, in render pixels.
     pub jitter: [f32; 2],
+    /// Frame time delta reported by the title in milliseconds.
+    pub frame_ms: f32,
     pub reset: bool,
     /// The two plane distances of the description (the title swaps them
     /// when its depth is inverted) and its vertical field of view, radians.
@@ -522,6 +524,7 @@ struct Inputs {
     vectors_size: [u32; 2],
     vectors_scale: [f32; 2],
     jitter: [f32; 2],
+    frame_ms: f32,
     reset: bool,
     planes: [f32; 2],
     fov: f32,
@@ -695,6 +698,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_size: if d.vectors_at_output { d.upscale } else { d.render },
         vectors_scale: d.vectors_scale,
         jitter: d.jitter,
+        frame_ms: d.frame_ms,
         reset: d.reset,
         planes: d.planes,
         fov: d.fov,
@@ -756,32 +760,33 @@ pub(crate) struct XefgInputs {
     pub(crate) vectors_size: [u32; 2],
     pub(crate) vectors_scale: [f32; 2],
     pub(crate) jitter: [f32; 2],
+    pub(crate) frame_ms: f32,
     pub(crate) reset: bool,
     pub(crate) depth_inverted: bool,
     pub(crate) vectors_jittered: bool,
     pub(crate) vectors_at_output: bool,
     pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+    pub(crate) view: Option<View>,
 }
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = held(&SUBMITTED).take()?;
-    let camera = i
-        .camera
-        .as_ref()
-        .and_then(|c| View::of(c, &i))
-        .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i));
+    let camera = view.map(|v| (single(&v.from_world), single(&v.to_clip)));
     Some(XefgInputs {
         depth: i.copies.depth.clone(),
         vectors: i.copies.vectors.clone(),
         vectors_size: i.vectors_size,
         vectors_scale: i.vectors_scale,
         jitter: i.jitter,
+        frame_ms: i.frame_ms,
         reset: i.reset,
         depth_inverted: i.depth_inverted,
         vectors_jittered: i.vectors_jittered,
         vectors_at_output: i.vectors_at_output,
         camera,
+        view,
     })
 }
 
@@ -850,6 +855,10 @@ impl View {
     /// one and at right angles, and its projection the one the dispatch
     /// names.
     fn of(camera: &Camera, inputs: &Inputs) -> Option<View> {
+        Self::from_camera(camera, inputs.planes, inputs.fov, inputs.depth_inverted)
+    }
+
+    fn from_camera(camera: &Camera, planes: [f32; 2], dispatch_fov: f32, depth_inverted: bool) -> Option<View> {
         let m = camera.matrix;
         let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
         let (right, up, back, at) = (axis(0), axis(1), axis(2), axis(3));
@@ -872,9 +881,9 @@ impl View {
             return None;
         }
         // The dispatch's planes and field of view come from this record.
-        let (least, most) = (f64::from(inputs.planes[0].min(inputs.planes[1])), f64::from(inputs.planes[0].max(inputs.planes[1])));
+        let (least, most) = (f64::from(planes[0].min(planes[1])), f64::from(planes[0].max(planes[1])));
         let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs());
-        if !(close(near, least) && close(far, most) && close(fov, f64::from(inputs.fov))) {
+        if !(close(near, least) && close(far, most) && close(fov, f64::from(dispatch_fov))) {
             return None;
         }
         let to_world = [
@@ -893,7 +902,7 @@ impl View {
         // The camera looks down its negative third axis; depth runs from 0
         // at the near plane to 1 at the far one, or the other way round.
         let (sx, sy) = (1.0 / ((fov / 2.0).tan() * aspect), 1.0 / (fov / 2.0).tan());
-        let (a, b) = if inputs.depth_inverted {
+        let (a, b) = if depth_inverted {
             (near / (far - near), near * far / (far - near))
         } else {
             (far / (near - far), near * far / (near - far))
@@ -914,6 +923,57 @@ impl View {
         let row = |i: usize, sign: f64| [0, 1, 2].map(|j| (self.to_world[i][j] * sign) as f32);
         [row(0, 1.0), row(1, 1.0), row(2, -1.0), row(3, 1.0)]
     }
+}
+
+/// Detects a discontinuous camera cut, teleport, FOV snap, or >250 ms hitch between
+/// consecutive frames so upscalers and frame generators reset temporal history instead
+/// of smearing stale optical-flow trails across the new scene.
+pub(crate) fn camera_cut(prev: &View, curr: &View, frame_ms: f32) -> bool {
+    if frame_ms.is_finite() && frame_ms > 250.0 {
+        return true;
+    }
+    if (prev.fov - curr.fov).abs() > 0.35 {
+        return true;
+    }
+    let [_, _, prev_fwd, prev_pos] = prev.axes();
+    let [_, _, curr_fwd, curr_pos] = curr.axes();
+    let dx = curr_pos[0] - prev_pos[0];
+    let dy = curr_pos[1] - prev_pos[1];
+    let dz = curr_pos[2] - prev_pos[2];
+    if dx * dx + dy * dy + dz * dz > 15.0 * 15.0 {
+        return true;
+    }
+    let dot = prev_fwd[0] * curr_fwd[0] + prev_fwd[1] * curr_fwd[1] + prev_fwd[2] * curr_fwd[2];
+    dot < 0.0
+}
+
+static LAST_UPSCALER_VIEW: Mutex<Option<View>> = Mutex::new(None);
+
+/// Tracks camera discontinuity at upscaler dispatch time so FSR, DLSS/D4R, and XeSS
+/// flush stale history even when the title omits `reset = 1` on a scene cut or pause resume.
+pub(crate) fn upscaler_camera_cut(
+    frame_ms: f32,
+    planes: [f32; 2],
+    fov: f32,
+    depth_inverted: bool,
+    title_reset: bool,
+) -> bool {
+    let hitch = frame_ms.is_finite() && frame_ms > 250.0;
+    let curr = CAMERA_SOURCE
+        .get()
+        .and_then(|read| read())
+        .and_then(|cam| View::from_camera(&cam, planes, fov, depth_inverted));
+    let mut last = held(&LAST_UPSCALER_VIEW);
+    let cut = match (last.as_ref(), curr.as_ref()) {
+        (Some(prev), Some(now)) => camera_cut(prev, now, frame_ms),
+        _ => hitch,
+    };
+    if curr.is_some() {
+        *last = curr;
+    } else if title_reset {
+        *last = None;
+    }
+    cut
 }
 
 /// A list of ours and its allocator, and our fence's value behind its
@@ -2007,13 +2067,14 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    let frame_ms = p.step.as_secs_f32() * 1000.0;
+    let cut = p.earlier.as_ref().is_some_and(|prev| camera_cut(prev, &view, frame_ms));
+    let reset = p.anew || inputs.reset || p.earlier.is_none() || cut;
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
-    let frame_ms = p.step.as_secs_f32() * 1000.0;
     let before_view = p.earlier.unwrap_or(view);
     let mut deferred_first_d4r = false;
     let ran = p.run(host, |list| {
@@ -2145,8 +2206,8 @@ pub(crate) fn present(
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
-    if generator == Generator::Dlss && reset {
-        // First evaluated frame seeded DLSS-G's history; show the real frame without flashing an un-seeded interpolation.
+    if reset {
+        // First evaluated frame or camera cut seeded history; show the real frame without flashing an un-seeded interpolation.
         p.show(host, Shown::Kept);
         p.note_frame_fence();
         return true;
@@ -2320,7 +2381,8 @@ fn streamline_frame(
     if focus_regained {
         *earlier = None;
     }
-    let reset = inputs.reset || earlier.is_none();
+    let cut = earlier.as_ref().is_some_and(|prev| camera_cut(prev, &view, inputs.frame_ms));
+    let reset = inputs.reset || earlier.is_none() || cut;
     let before = earlier.unwrap_or(view);
     let [right, up, forward, position] = view.axes();
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -2810,5 +2872,40 @@ mod tests {
         assert!(after_spike <= Duration::from_millis(24), "spike pulled interval too hard: {after_spike:?}");
         // Fresh stream snaps immediately (clamped to bounds).
         assert_eq!(smooth_fg_interval(base, Duration::from_millis(33), true), Duration::from_millis(33));
+    }
+
+    #[test]
+    fn camera_cut_catches_teleports_snaps_fov_jumps_and_hitches() {
+        let make = |pos: [f64; 3], yaw_rad: f64, fov: f32| {
+            let (s, c) = yaw_rad.sin_cos();
+            let to_world = [
+                [c, 0.0, s, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [-s, 0.0, c, 0.0],
+                [pos[0], pos[1], pos[2], 1.0],
+            ];
+            super::View {
+                to_world,
+                from_world: to_world,
+                to_clip: to_world,
+                from_clip: to_world,
+                near: 0.1,
+                far: 1000.0,
+                fov,
+                aspect: 16.0 / 9.0,
+            }
+        };
+        let a = make([0.0, 0.0, 0.0], 0.0, 1.0);
+        // Normal fast driving (3 m/frame, 15 deg pan, 33 ms): no cut.
+        let normal = make([3.0, 0.0, 0.0], 0.26, 1.05);
+        assert!(!super::camera_cut(&a, &normal, 33.0));
+        // Teleport (>15 m jump): cut.
+        assert!(super::camera_cut(&a, &make([25.0, 0.0, 0.0], 0.0, 1.0), 16.0));
+        // 120-degree camera snap: cut.
+        assert!(super::camera_cut(&a, &make([0.0, 0.0, 0.0], 2.1, 1.0), 16.0));
+        // Instant FOV jump (>0.35 rad): cut.
+        assert!(super::camera_cut(&a, &make([0.0, 0.0, 0.0], 0.0, 1.5), 16.0));
+        // Long hitch (>250 ms): cut.
+        assert!(super::camera_cut(&a, &normal, 300.0));
     }
 }

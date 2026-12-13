@@ -293,7 +293,7 @@ const NVIDIA_ONLY_FIELDS = new Set([
   'mfgUnlocker',
 ])
 
-const AMD_ONLY_FIELDS = new Set(['anti_lag'])
+const AMD_ONLY_FIELDS = new Set(['anti_lag', 'd4rLinearLighting'])
 
 const D4R_OPTION_LABEL = 'D4R (DLSS)'
 
@@ -392,6 +392,11 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'dlss_preset' || key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
+    }
+  }
+  if (key === 'd4rLinearLighting') {
+    if (up !== 'd4r') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to D4R (DLSS).') }
     }
   }
   if (key === 'upscaler_sharpener') {
@@ -1547,7 +1552,7 @@ function renderFefpHeroInner(): string {
         </div>
         <div class="fefp-stage-identity">
           <div class="fefp-hero-eyebrow">
-            <span>FEFP v${esc(boot?.appVersion ?? '1.0.0')}</span>
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.1')}</span>
             <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
           </div>
           <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
@@ -2375,7 +2380,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">FEFP Updates</span>
             </div>
-            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.0')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.1')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
@@ -4433,7 +4438,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '1.0.0'
+  const version = boot?.appVersion || '1.0.1'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -5049,7 +5054,7 @@ function mountShell(): void {
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             ${icons.refresh}
-            <span class="rail-update-ver">v1.0.0</span>
+            <span class="rail-update-ver">v1.0.1</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <button type="button" class="fefp-icon-btn" data-action="open-palette" title="${tx('Palette Studio')}" aria-label="${tx('Palette Studio')}">

@@ -936,4 +936,9 @@ export default {
   'F9 HUD corner': 'F9 HUD köşesi',
   'Corner where the F9 performance telemetry card appears in-game.': 'F9 performans kartının oyunda görüneceği köşe.',
   'Obsidian, crimson & heritage emerald': 'Obsidyen, kızıl ve zümrüt yeşili',
+  'Only when Upscaler is set to D4R (DLSS).': 'Yalnızca ölçekleyici D4R (DLSS) olarak ayarlandığında.',
+  'D4R Linear Lighting (Preset K)': 'D4R Doğrusal Aydınlatma (Ön Ayar K)',
+  'Blends bright highlights (neon, headlights, windows) in linear light on D4R Preset K (~0.02 ms at 4K).': 'D4R Ön Ayar K üzerinde parlak ışıkları (neon, farlar, pencereler) doğrusal ışıkta harmanlar (4K\'da ~0,02 ms).',
+  'Automatically trims crowds and traffic during heavy city CPU dips to hold your target real FPS.': 'Hedef gerçek FPS\'yi korumak için yoğun şehir CPU düşüşlerinde kalabalık ve trafiği otomatik azaltır.',
+  'City smoothness guard': 'Şehir akıcılık koruması',
 } satisfies Record<string, string>

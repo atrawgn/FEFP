@@ -61,6 +61,7 @@ pub struct LaunchOptions {
     pub ultimate_edition: bool,
     pub vice_city_pack: bool,
     pub dlss_preset: String,
+    pub d4r_linear_lighting: String,
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
@@ -101,6 +102,7 @@ impl Default for LaunchOptions {
             ultimate_edition: false,
             vice_city_pack: false,
             dlss_preset: DEFAULT.into(),
+            d4r_linear_lighting: "off".into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
@@ -207,6 +209,36 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
         }
+    }
+}
+
+/// Calibrates first-launch defaults from the detected Linux GPU's VRAM and AMD RDNA
+/// generation so RDNA 2/3/4 and 8-24 GB cards boot with safe, tuned settings out of the box.
+#[cfg(target_os = "linux")]
+pub fn calibrate_launch_for_linux_gpu(
+    launch: &mut LaunchOptions,
+    vram_bytes: u64,
+    rdna_gen: crate::runtimes::AmdRdnaGen,
+) {
+    let vram_gb = vram_bytes as f64 / (1u64 << 30) as f64;
+    launch.console = if vram_gb >= 11.0 {
+        "series-x".into()
+    } else {
+        "series-s".into()
+    };
+    if vram_gb > 0.0 && vram_gb < 8.5 {
+        launch.lazy_pipelines = true;
+    }
+    match rdna_gen {
+        crate::runtimes::AmdRdnaGen::Rdna2 => {
+            launch.fsr4_upgrade = false;
+            launch.radv_transfer_queue = false;
+        }
+        crate::runtimes::AmdRdnaGen::Rdna3 | crate::runtimes::AmdRdnaGen::Rdna4 => {
+            launch.fsr4_upgrade = true;
+            launch.radv_transfer_queue = true;
+        }
+        crate::runtimes::AmdRdnaGen::Other => {}
     }
 }
 
@@ -320,10 +352,8 @@ impl Config {
         {
             let gpus = crate::hardware::detect_linux_gpus();
             if let Some(primary) = gpus.first() {
-                let vram_gb = primary.vram_bytes as f64 / (1u64 << 30) as f64;
-                if vram_gb >= 11.0 {
-                    launch.console = "series-x".into();
-                }
+                let rdna_gen = crate::runtimes::linux_amd_rdna_gen();
+                calibrate_launch_for_linux_gpu(&mut launch, primary.vram_bytes, rdna_gen);
                 if gpus.len() >= 2 && primary.discrete && !primary.filter_name.is_empty() {
                     launch.vkd3d_device_filter = primary.filter_name.clone();
                 }
@@ -434,6 +464,13 @@ impl Config {
                 "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
             ),
             "Choose a supported DLSS preset"
+        );
+        ensure!(
+            matches!(
+                options.d4r_linear_lighting.as_str(),
+                "off" | "half" | "full"
+            ),
+            "Choose a supported D4R linear lighting mode"
         );
         ensure!(
             matches!(
@@ -919,5 +956,32 @@ mod tests {
             "data_dir must not collide with GTA VI game/data/ttdb assets: {}",
             config.paths.data_dir.display()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_gpu_calibration_adapts_by_rdna_gen_and_vram() {
+        use crate::runtimes::AmdRdnaGen;
+        let gi = 1u64 << 30;
+
+        let mut rdna4 = LaunchOptions::default();
+        calibrate_launch_for_linux_gpu(&mut rdna4, 16 * gi, AmdRdnaGen::Rdna4);
+        assert_eq!(rdna4.console, "series-x");
+        assert!(rdna4.fsr4_upgrade);
+        assert!(rdna4.radv_transfer_queue);
+        assert!(!rdna4.lazy_pipelines);
+
+        let mut rdna3_8g = LaunchOptions::default();
+        calibrate_launch_for_linux_gpu(&mut rdna3_8g, 8 * gi, AmdRdnaGen::Rdna3);
+        assert_eq!(rdna3_8g.console, "series-s");
+        assert!(rdna3_8g.fsr4_upgrade);
+        assert!(rdna3_8g.radv_transfer_queue);
+        assert!(rdna3_8g.lazy_pipelines);
+
+        let mut rdna2_16g = LaunchOptions::default();
+        calibrate_launch_for_linux_gpu(&mut rdna2_16g, 16 * gi, AmdRdnaGen::Rdna2);
+        assert_eq!(rdna2_16g.console, "series-x");
+        assert!(!rdna2_16g.fsr4_upgrade);
+        assert!(!rdna2_16g.radv_transfer_queue);
     }
 }

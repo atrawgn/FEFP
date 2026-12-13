@@ -298,6 +298,7 @@ struct Running {
     tagged: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
+    earlier_view: Option<crate::dlssfg::View>,
     meter: Meter,
 }
 
@@ -469,7 +470,7 @@ pub(crate) fn swap_chain(
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
     );
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, earlier_view: None, meter: Meter::new() });
     SHOWN_EACH.store(0, Relaxed);
     PRESENTS.store(true, Release);
     Some(swap_chain)
@@ -539,13 +540,19 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let cut = r
+        .earlier_view
+        .as_ref()
+        .zip(input.view.as_ref())
+        .is_some_and(|(prev, curr)| crate::dlssfg::camera_cut(prev, curr, input.frame_ms))
+        || (input.frame_ms.is_finite() && input.frame_ms > 250.0);
     let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
-        motion_scale: input.vectors_scale,
-        reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: 0.0,
+        motion_scale: input.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
+        reset_history: u32::from(input.reset || !r.enabled || cut),
+        frame_render_time: if input.frame_ms.is_finite() && input.frame_ms > 0.0 { input.frame_ms } else { 0.0 },
     };
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
@@ -573,6 +580,7 @@ pub(crate) fn tag(
         return Some([input.depth, input.vectors]);
     }
     r.tagged = true;
+    r.earlier_view = input.view;
     set_enabled(api, r, true);
     Some([input.depth, input.vectors])
 }
@@ -596,6 +604,7 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
         unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
         r.enabled = on;
         if !on {
+            r.earlier_view = None;
             r.meter.pauses += 1;
             SHOWN_EACH.store(0, Relaxed);
         }

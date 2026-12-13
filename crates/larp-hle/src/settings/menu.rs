@@ -153,7 +153,12 @@ fn pending_restart(s: &State) -> Vec<(String, String, String)> {
         let xess_switch = opt.def.target == Target::FrameGenerator
             && (opt.wanted.is_some_and(|i| opt.def.choices[i].value == 3.0)
                 || opt.running.is_some_and(|i| opt.def.choices[i].value == 3.0));
-        if matches!(opt.when(s.live), When::Start(_)) || xess_switch {
+        let unready_upscaler = opt.def.target == Target::Upscaler
+            && opt.wanted.is_some_and(|i| {
+                let code = opt.def.choices[i].value as u32;
+                code != 0 && !larp_gpu::dlss::is_ready(code)
+            });
+        if matches!(opt.when(s.live), When::Start(_)) || xess_switch || unready_upscaler {
             out.push((
                 opt.def.label.to_owned(),
                 opt.text(opt.running),

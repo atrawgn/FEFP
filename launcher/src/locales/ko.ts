@@ -1205,4 +1205,9 @@ export default {
   'F9 HUD corner': 'F9 HUD 위치',
   'Corner where the F9 performance telemetry card appears in-game.': '게임 내 F9 성능 오버레이가 표시되는 모서리입니다.',
   'Obsidian, crimson & heritage emerald': '옵시디언, 크림슨 & 에메랄드',
+  'Only when Upscaler is set to D4R (DLSS).': '업스케일러가 D4R (DLSS)로 설정된 경우에만 사용됩니다.',
+  'D4R Linear Lighting (Preset K)': 'D4R 선형 조명 (프리셋 K)',
+  'Blends bright highlights (neon, headlights, windows) in linear light on D4R Preset K (~0.02 ms at 4K).': 'D4R 프리셋 K에서 밝은 하이라이트(네온, 전조등, 창문)를 선형 광원으로 블렌딩합니다 (4K 기준 약 0.02 ms).',
+  'Automatically trims crowds and traffic during heavy city CPU dips to hold your target real FPS.': '도심 CPU 부하 급증 시 군중과 차량 밀도를 자동으로 줄여 목표 실제 FPS를 유지합니다.',
+  'City smoothness guard': '도심 프레임 유지 보호',
 } satisfies Record<string, string>
