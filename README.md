@@ -5,7 +5,7 @@
 <h1 align="center">FEFP</h1>
 
 <p align="center">
-  Linux &amp; AMD Radeon runtime and desktop launcher for GTA VI (Xbox Series build), built on <a href="https://github.com/skuza-oss/vodka">VODKA</a>.
+  Linux &amp; AMD Radeon runtime and desktop launcher for the title (Xbox Series build), built on <a href="https://github.com/skuza-oss/vodka">VODKA</a>.
 </p>
 
 <p align="center">
