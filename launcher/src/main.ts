@@ -1453,9 +1453,22 @@ function updateQuickGraphics(): void {
   updateChrome()
 }
 
-type PlayProfileId = 'competitive' | 'balanced' | 'fidelity' | 'city-smooth'
+type PlayProfileId = '4k60' | 'competitive' | 'balanced' | 'fidelity' | 'city-smooth'
 type ProfileEngine = 'fsr' | 'dlss'
 let chosenProfileEngine: ProfileEngine | null = null
+
+const FOUR_K_60_GPU_KEYS = [
+  'rt_directional_shadows',
+  'rt_local_shadows',
+  'rt_dynamic_shadows',
+  'bvh_quality',
+  'reflection_quality',
+  'ssro_sample_count',
+  'volumetrics_quality',
+  'volumetrics_raymarch_resolution_unclamped',
+  'water_reflection_res_x',
+  'water_reflection_res_y',
+] as const
 
 function resolveProfileEngine(): ProfileEngine {
   if (chosenProfileEngine) return chosenProfileEngine
@@ -1474,6 +1487,15 @@ function detectActivePlayProfile(engine: ProfileEngine): PlayProfileId | null {
   const mode = settingValue('upscaler_mode')
   const fps = settingValue('frame_rate')
   const city = settingValue('city_smoothness')
+  if (
+    fgOff &&
+    mode === 'performance' &&
+    fps === '60' &&
+    settingValue('rt_directional_shadows') === 'low' &&
+    settingValue('bvh_quality') === 'low'
+  ) {
+    return '4k60'
+  }
   if (city !== 'default' && city !== 'off' && !fgOff && mode === 'balanced') return 'city-smooth'
   if (fgOff && (mode === 'performance' || mode === 'balanced')) return 'competitive'
   if (
@@ -1622,7 +1644,7 @@ function renderFefpHeroInner(): string {
         </div>
         <div class="fefp-stage-identity">
           <div class="fefp-hero-eyebrow">
-            <span>FEFP v${esc(boot?.appVersion ?? '1.0.7')}</span>
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.8')}</span>
             <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
           </div>
           <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
@@ -1667,6 +1689,11 @@ function renderFefpHeroInner(): string {
         </div>
       </div>
       <div class="fefp-profile-grid">
+        <button type="button" class="fefp-profile-btn is-wide" data-play-profile="4k60" aria-pressed="${activeProfile === '4k60'}">
+          <span class="fefp-profile-dot is-cyan"></span>
+          <strong>4K60 Base</strong>
+          <small>${esc(profileEngine === 'dlss' ? dlssEngineLabel : fsrEngineLabel)} Perf · RT Low · Volumetrics Med · Half Water Refl · 60 Cap · FG Off</small>
+        </button>
         <button type="button" class="fefp-profile-btn" data-play-profile="competitive" aria-pressed="${activeProfile === 'competitive'}">
           <span class="fefp-profile-dot is-crimson"></span>
           <strong>Competitive</strong>
@@ -1717,55 +1744,80 @@ function applyPlayProfile(profile: PlayProfileId): void {
     pendingSettingWrites.dlss_preset = 'K'
   }
 
-  if (profile === 'competitive') {
+  if (profile === '4k60') {
     pendingSettingWrites.upscaler_mode = 'performance'
     pendingSettingWrites.frame_generation = 'off'
-    pendingSettingWrites.frame_rate = 'default'
-    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
-    else pendingSettingWrites.reflex = 'boost'
-    Object.assign(values, pendingSettingWrites)
-    if (launchDirty) void saveConfig().catch(() => undefined)
-    void flushSettingWrites(`Competitive (${engineTag})`)
-  } else if (profile === 'balanced') {
-    // Balanced scale (1264p -> 4K / 846p -> 1440p) keeps base FPS high and
-    // VRAM safely under budget in dense cities on both FSR 4 and D4R.
-    pendingSettingWrites.upscaler_mode = 'balanced'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
     pendingSettingWrites.city_smoothness = 'off'
+    pendingSettingWrites.rt_directional_shadows = 'low'
+    pendingSettingWrites.rt_local_shadows = 'low'
+    pendingSettingWrites.rt_dynamic_shadows = 'off'
+    pendingSettingWrites.bvh_quality = 'low'
+    pendingSettingWrites.reflection_quality = 'low'
+    pendingSettingWrites.ssro_sample_count = '2'
+    pendingSettingWrites.volumetrics_quality = 'medium'
+    pendingSettingWrites.volumetrics_raymarch_resolution_unclamped = 'off'
+    pendingSettingWrites.water_reflection_res_x = '512'
+    pendingSettingWrites.water_reflection_res_y = '256'
     if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
     else pendingSettingWrites.reflex = 'on'
     Object.assign(values, pendingSettingWrites)
     if (launchDirty) void saveConfig().catch(() => undefined)
-    void flushSettingWrites(`Balanced (${engineTag})`)
-  } else if (profile === 'city-smooth') {
-    pendingSettingWrites.upscaler_mode = 'balanced'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = targetGen
-    pendingSettingWrites.frame_rate = '60'
-    pendingSettingWrites.city_smoothness = '45fps'
-    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
-    else pendingSettingWrites.reflex = 'on'
-    Object.assign(values, pendingSettingWrites)
-    if (launchDirty) void saveConfig().catch(() => undefined)
-    void flushSettingWrites(`City 60 Smooth (${engineTag})`)
+    void flushSettingWrites(`4K60 Base (${engineTag})`)
   } else {
-    if (config.launch.console !== 'series-x') {
-      config.launch.console = 'series-x'
-      launchDirty = true
+    for (const key of FOUR_K_60_GPU_KEYS) {
+      if (settingValue(key) !== 'default') pendingSettingWrites[key] = 'default'
     }
-    pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = targetGen
-    pendingSettingWrites.frame_rate = '60'
-    pendingSettingWrites.city_smoothness = 'off'
-    pendingSettingWrites.texture_detail = 'default'
-    if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
-    else pendingSettingWrites.reflex = 'on'
-    Object.assign(values, pendingSettingWrites)
-    if (launchDirty) void saveConfig('Series X').catch(() => undefined)
-    void flushSettingWrites(`Max Fidelity (${engineTag})`)
+    if (profile === 'competitive') {
+      pendingSettingWrites.upscaler_mode = 'performance'
+      pendingSettingWrites.frame_generation = 'off'
+      pendingSettingWrites.frame_rate = 'default'
+      if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+      else pendingSettingWrites.reflex = 'boost'
+      Object.assign(values, pendingSettingWrites)
+      if (launchDirty) void saveConfig().catch(() => undefined)
+      void flushSettingWrites(`Competitive (${engineTag})`)
+    } else if (profile === 'balanced') {
+      // Balanced scale (1264p -> 4K / 846p -> 1440p) keeps base FPS high and
+      // VRAM safely under budget in dense cities on both FSR 4 and D4R.
+      pendingSettingWrites.upscaler_mode = 'balanced'
+      pendingSettingWrites.frame_generation = '2x'
+      pendingSettingWrites.frame_generator = targetGen
+      pendingSettingWrites.frame_rate = '60'
+      pendingSettingWrites.city_smoothness = 'off'
+      if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+      else pendingSettingWrites.reflex = 'on'
+      Object.assign(values, pendingSettingWrites)
+      if (launchDirty) void saveConfig().catch(() => undefined)
+      void flushSettingWrites(`Balanced (${engineTag})`)
+    } else if (profile === 'city-smooth') {
+      pendingSettingWrites.upscaler_mode = 'balanced'
+      pendingSettingWrites.frame_generation = '2x'
+      pendingSettingWrites.frame_generator = targetGen
+      pendingSettingWrites.frame_rate = '60'
+      pendingSettingWrites.city_smoothness = '45fps'
+      if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+      else pendingSettingWrites.reflex = 'on'
+      Object.assign(values, pendingSettingWrites)
+      if (launchDirty) void saveConfig().catch(() => undefined)
+      void flushSettingWrites(`City 60 Smooth (${engineTag})`)
+    } else {
+      if (config.launch.console !== 'series-x') {
+        config.launch.console = 'series-x'
+        launchDirty = true
+      }
+      pendingSettingWrites.upscaler_mode = 'quality'
+      pendingSettingWrites.frame_generation = '2x'
+      pendingSettingWrites.frame_generator = targetGen
+      pendingSettingWrites.frame_rate = '60'
+      pendingSettingWrites.city_smoothness = 'off'
+      pendingSettingWrites.texture_detail = 'default'
+      if (isAmdGpu()) pendingSettingWrites.anti_lag = 'on'
+      else pendingSettingWrites.reflex = 'on'
+      Object.assign(values, pendingSettingWrites)
+      if (launchDirty) void saveConfig('Series X').catch(() => undefined)
+      void flushSettingWrites(`Max Fidelity (${engineTag})`)
+    }
   }
 
   refreshSettingsViewPreservingFocus()
@@ -2473,7 +2525,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">FEFP Updates</span>
             </div>
-            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.7')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.8')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
@@ -4557,7 +4609,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '1.0.7'
+  const version = boot?.appVersion || '1.0.8'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -5184,7 +5236,7 @@ function mountShell(): void {
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             ${icons.refresh}
-            <span class="rail-update-ver">v1.0.7</span>
+            <span class="rail-update-ver">v1.0.8</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <button type="button" class="fefp-icon-btn" data-action="open-about" title="About FEFP &amp; GPL-3.0 License" aria-label="About FEFP">

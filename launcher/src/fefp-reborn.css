@@ -755,6 +755,14 @@ input[type="search"] {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sumud-emerald) 35%, transparent);
 }
 
+.fefp-profile-btn.is-wide {
+  grid-column: 1 / -1;
+}
+
+.fefp-profile-dot.is-cyan {
+  background: #38bdf8;
+}
+
 .fefp-profile-dot.is-gold {
   background: #f59e0b;
 }

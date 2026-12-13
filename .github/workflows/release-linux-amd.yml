@@ -117,8 +117,35 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           TITLE="FEFP ${TAG} (Linux / AMD)"
+          NOTES_SRC="docs/RELEASE-NOTES-${TAG}.md"
+          NOTES_TMP="$(mktemp)"
+          EXTRA_FLAGS=()
+          if [[ -f "$NOTES_SRC" ]]; then
+            cp "$NOTES_SRC" "$NOTES_TMP"
+            if grep -qi "test build" "$NOTES_SRC"; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+            {
+              echo ""
+              echo "### SHA-256"
+              echo '```'
+              cat dist/SHA256SUMS.txt
+              echo '```'
+            } >> "$NOTES_TMP"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/fefp-linux-amd.zip dist/SHA256SUMS.txt --clobber
+            if [[ -s "$NOTES_TMP" ]]; then
+              gh release edit "$TAG" --notes-file "$NOTES_TMP"
+            fi
+          elif [[ -s "$NOTES_TMP" ]]; then
+            gh release create "$TAG" \
+              dist/fefp-linux-amd.zip \
+              dist/SHA256SUMS.txt \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_TMP" \
+              "${EXTRA_FLAGS[@]}"
           else
             gh release create "$TAG" \
               dist/fefp-linux-amd.zip \
