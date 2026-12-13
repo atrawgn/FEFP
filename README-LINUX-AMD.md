@@ -1,12 +1,12 @@
-# FEFP — Linux + AMD Radeon Guide (RDNA 2 / 3 / 4 · Mesa RADV)
+# FEFP — Linux + AMD Radeon Guide (RDNA 4 tested · RDNA 2 / 3 untested · Mesa RADV)
 
-Native Linux + AMD Radeon runtime (`fefp.exe`) and desktop launcher (`fefp-launcher`), tested on **AMD Radeon RX 9070 / 9070 XT (RDNA 4 / GFX1201, 16 GB VRAM)** running **Mesa RADV 26.3.2+**, **GE-Proton11-16+**, and **`umu-run`**.
+Native Linux + AMD Radeon runtime (`fefp.exe`) and desktop launcher (`fefp-launcher`), tested on **AMD Radeon RX 9070 / 9070 XT (RDNA 4 / GFX1201, 16 GB VRAM)** running **Mesa RADV 26.3.2+**, **GE-Proton11-16+**, and **`umu-run`**. RDNA 3 and RDNA 2 code paths exist but are **untested**; NVIDIA and Intel are also untested.
 
 **This repository and its release archive contain no game files, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the title and install verified runtimes (`SDL3`, `AMD FidelityFX FSR`, optional `D4R` / `XeSS`) inside FEFP's **Runtimes** tab.
 
 ## Highlights
 
-- **FEFP Command-Deck Launcher (`fefp-launcher`)**: Native Tauri 2 / GTK3 / WebKit2GTK app with **Sumud** Bento Dashboard, 3 one-click play profiles (`Competitive`, `Balanced`, `Max Fidelity`), global settings search (`Ctrl+K`), Linux/RADV/Proton **PC Setup**, 13-language localization, runtime install console, and one-click App Finder integration (**`FEFP`**).
+- **FEFP Command-Deck Launcher (`fefp-launcher`)**: Native Tauri 2 / GTK3 / WebKit2GTK app with **Sumud** Bento Dashboard, 4 one-click play profiles (`Competitive`, `Balanced`, `Max Fidelity`, `City 60 Smooth`), global settings search (`Ctrl+K`), Linux/RADV/Proton **PC Setup**, 13-language localization, runtime install console, and one-click App Finder integration (**`FEFP`**).
 - **AMD Radeon Anti-Lag 2 (`VK_AMD_anti_lag`)**: Hardware low-latency frame pacing via `IAmdExtAntiLagApi` through Proton/Mesa RADV with real-time input-to-GPU latency telemetry.
 - **Pro-Gamer F9 HUD & 6-Tab F10 Menu**: Live sysfs GPU power (W), edge + hotspot temps (°C), GPU clock (MHz), GPU busy %, CPU temp (°C), frametime graph, movable HUD corners, and `Save & Restart Game` auto-relaunch.
 - **VRAM Headroom & Traversal Stutter Fixes**: 10% Linux/Wine VRAM headroom cushion preventing AMDGPU TTM PCIe thrashing, throttled mip compaction, reusable 2-slot GPU overlay texture ring, and 8 ms bounded live PSO waits.

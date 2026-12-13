@@ -17,12 +17,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/fefp-launcher.png" alt="FEFP Launcher — Sumud Edition" width="920" />
+  <img src="docs/fefp-launcher.png" alt="FEFP Launcher v1.0.7 — Sumud Edition" width="920" />
 </p>
 
 ---
 
-FEFP started because running the game on Linux with an AMD Radeon GPU (RX 9070 / RDNA 4, plus RDNA 2 and 3) took too much manual hacking — broken FSR 4 env flags, D4R frame-gen ghosting, 6-core CPU hitches in dense city areas, VRAM thrashing on RADV, and a launcher built around Windows/NVIDIA workflows.
+FEFP started because running the game on Linux with an AMD Radeon RX 9070 (RDNA 4) took too much manual hacking — broken FSR 4 env flags, D4R frame-gen ghosting, 6-core CPU hitches in dense city areas, VRAM thrashing on RADV, and a launcher built around Windows/NVIDIA workflows.
 
 This fork keeps the core translation work from upstream VODKA and adds a completely redesigned launcher, Linux/AMD-first defaults, anti-ghosting fixes across every upscaler and frame generator, and a Sumud startup shader-compile screen.
 
@@ -36,12 +36,58 @@ This fork keeps the core translation work from upstream VODKA and adds a complet
 - **6-core CPU & city frame pacing:** Auto thread scaling (`subrender_workers = 0` picks 5–8 threads based on logical cores), capped in-world shader compile workers so gameplay threads don't starve, 75/25 spike-damped FG cadence, and a live **City Smoothness Guard** (`city_smoothness`) that gently trims crowds/traffic during heavy downtown CPU dips and restores them when FPS recovers.
 - **AMD Anti-Lag 2 + F9 HUD + 6-tab F10 menu:** Native `IAmdExtAntiLagApi` support for Mesa RADV `VK_AMD_anti_lag` with a software pacing fallback, movable F9 telemetry HUD (GPU °C / W / MHz, CPU °C, frametime graph, latency), a 6-tab F10 menu with `Save & Restart`, and a centered Sumud shader-compile landing screen on startup.
 
+## How it works
+
+The title is not a native Linux binary. `fefp.exe` is a Windows PE (the `larp` runtime) running under Wine/Proton. The loader maps the Xbox title into that same process, so the title's x86-64 code runs natively while we replace the platform underneath it.
+
+```mermaid
+flowchart TD
+    files["Title files<br/>game_scarlett_master.exe + DLLs"] --> umu["umu-run<br/>GE-Proton / Wine"]
+    umu --> fefp["fefp.exe (larp)<br/>loader + HLE + D3D12 translation"]
+    fefp --> loader["larp-loader<br/>maps the patched title PE<br/>into the same process"]
+    loader --> title["Title x86-64 code<br/>runs natively under Wine"]
+    title --> hle["larp-hle<br/>Xbox system APIs<br/>xmem, xgameruntime, input, files"]
+    title --> game["larp-game<br/>title hooks: settings, prompts, denoisers"]
+    title --> d3d["larp-gpu<br/>Xbox D3D12.X → host D3D12"]
+    title --> shader["larp-shader<br/>Xbox DXBC / GFX10 → DXIL"]
+    shader --> d3d
+    d3d --> vkd3d["vkd3d-proton<br/>D3D12 → Vulkan"]
+    vkd3d --> radv["Mesa RADV<br/>Vulkan driver"]
+    radv --> gpu["AMD GPU"]
+    hle --> host["Host Windows APIs<br/>via Wine → Linux syscalls"]
+    uw["larp-ultrawide<br/>aspect-ratio mod"] -.-> title
+    pace["Anti-Lag 2 / Reflex<br/>frame pacing"] -.-> vkd3d
+```
+
+1. **Title files** — your own copy of the game.
+2. **umu-run + GE-Proton** — starts a Wine process and runs `fefp.exe`.
+3. **larp-loader** — marks a copy of the Xbox PE as a DLL, maps it with the Windows loader, rebinds imports to `larp-hle`, and starts the original entry point.
+4. **Title code** — the original x86-64 machine code, running natively in that Wine process. No CPU emulation.
+5. **larp-hle / larp-game** — Xbox-only services (`xmem`, `xgameruntime`, input, files, threads) plus title-specific hooks and settings.
+6. **larp-gpu + larp-shader** — Xbox D3D12.X command recording becomes host D3D12 calls; Xbox shaders are translated to DXIL first.
+7. **vkd3d-proton → Mesa RADV → AMD GPU.**
+
+The important difference from a native-loader flow: our loader is a Windows binary under Proton, not a native Linux process. The title still believes it is on Windows; only the platform and GPU layers are replaced.
+
 ## Requirements
 
-- **GPU:** AMD Radeon RX 6000 / 7000 / 9000 (RDNA 2 / 3 / 4 with RT) or another DX12-capable GPU
+- **GPU:** AMD Radeon RX 9000 (RDNA 4) tested. RX 6000 / 7000 (RDNA 2 / 3) and NVIDIA/Intel are untested — see the compatibility table below.
 - **Driver:** Mesa RADV 26.3.1+ (26.3.2+ recommended for RDNA 4 RT & Anti-Lag 2)
 - **Proton:** `umu-launcher` (`umu-run`) + **GE-Proton11-16+** (selectable directly on the Play screen)
 - **Linux packages:** `webkit2gtk-4.1`, `gtk3`, `libappindicator`
+
+### Compatibility
+
+| Hardware | Status |
+| --- | --- |
+| RX 9070 / 9070 XT (RDNA 4, GFX1201) | **Tested** — RADV 26.3.x, GE-Proton 11-16+, 4K |
+| RDNA 3 | **Untested / experimental** |
+| RDNA 2 | **Untested / experimental** |
+| NVIDIA / Intel | **Untested** |
+
+Only RDNA 4 has been validated. RDNA 2/3 paths are implemented and need volunteer logs before they can be called supported; bug reports are welcome, support claims are not.
+
+> **Known issue (v1.0.7):** bright night lamps can over-bloom into a large white orb. The fix is queued for v1.0.8.
 
 ## Install
 
@@ -58,7 +104,7 @@ This fork keeps the core translation work from upstream VODKA and adds a complet
 3. Launch **FEFP** from your app menu (installs to `~/Applications/FEFP`).
 4. Point it at your game folder (`game_scarlett_master.exe`), pick your Proton version on the home screen, verify **SDL3** + **FSR** (or **D4R**) in **Runtimes**, and hit **Play**.
 
-To update later, click the version pill (`v1.0.2`) in the top-right corner of the launcher. Your saves, `settings.ini`, Proton prefix, and runtimes stay untouched.
+To update later, click the version pill in the top-right corner of the launcher. Your saves, `settings.ini`, Proton prefix, and runtimes stay untouched.
 
 ### Build from source (Arch / CachyOS)
 
