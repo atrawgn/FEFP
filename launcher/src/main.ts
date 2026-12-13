@@ -1443,6 +1443,7 @@ function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
   if (host) host.innerHTML = renderQuickGraphicsInner()
   updateFefpHeroDeck()
+  updateFactsBar()
   updateChrome()
 }
 
@@ -1467,13 +1468,14 @@ function detectActivePlayProfile(engine: ProfileEngine): PlayProfileId | null {
   const mode = settingValue('upscaler_mode')
   const fps = settingValue('frame_rate')
   if (fgOff && (mode === 'performance' || mode === 'balanced')) return 'competitive'
-  if (config.launch.console === 'series-x' && !fgOff && (mode === 'quality' || mode === 'native' || mode === 'ultra quality') && (engine === 'dlss' || settingValue('texture_detail') === 'default')) {
-    if (engine === 'dlss') return 'fidelity'
-  }
-  if (fg === '2x' && (mode === 'balanced' || mode === 'quality') && (fps === '60' || fps === 'default')) return 'balanced'
-  if (config.launch.console === 'series-x' && !fgOff && (mode === 'quality' || mode === 'native' || mode === 'ultra quality')) {
+  if (
+    config.launch.console === 'series-x' &&
+    !fgOff &&
+    (mode === 'quality' || mode === 'native' || mode === 'ultra quality')
+  ) {
     return 'fidelity'
   }
+  if (!fgOff && mode === 'balanced' && (fps === '60' || fps === 'default')) return 'balanced'
   return null
 }
 
@@ -1519,8 +1521,8 @@ function renderFefpHeroInner(): string {
     ? `${isAmdGpu() ? 'D4R' : 'DLSS'} Perf (K) · FG Off`
     : `${fsrEngineLabel} Perf · FG Off`
   const balSub = profileEngine === 'dlss'
-    ? `${isAmdGpu() ? 'D4R Bal (K)' : 'DLSS Qual (K)'} · 2× FG`
-    : `${fsrEngineLabel} Quality · 2× FG`
+    ? `${isAmdGpu() ? 'D4R' : 'DLSS'} Bal (K) · 2× FG`
+    : `${fsrEngineLabel} Balanced · 2× FG`
   const fidSub = profileEngine === 'dlss'
     ? `Series X · ${isAmdGpu() ? 'D4R' : 'DLSS'} Qual (K) · 2× FG`
     : `Series X · ${fsrEngineLabel} Qual · 2× FG`
@@ -1643,9 +1645,9 @@ function applyPlayProfile(profile: PlayProfileId): void {
     if (launchDirty) void saveConfig().catch(() => undefined)
     void flushSettingWrites(`Competitive (${engineTag})`)
   } else if (profile === 'balanced') {
-    // On RDNA4 D4R at 4K output, Balanced (1264p internal) keeps base FPS high and latency crisp;
-    // FSR 4 and native RTX handle Quality cleanly.
-    pendingSettingWrites.upscaler_mode = useDlss && amdLinux ? 'balanced' : 'quality'
+    // Balanced scale (1264p -> 4K / 846p -> 1440p) keeps base FPS high and
+    // VRAM safely under budget in dense cities on both FSR 4 and D4R.
+    pendingSettingWrites.upscaler_mode = 'balanced'
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = targetGen
     pendingSettingWrites.frame_rate = '60'
@@ -2365,6 +2367,19 @@ function renderAppearanceSection(): string {
                 ${[resolved.bg, resolved.surface, resolved.accent].map(c => `<span class="swatch-dot" style="background:${c}"></span>`).join('')}
               </span>
               <span id="palette-trigger-name">${esc(custom ? t('{0} (Custom)', t(preset.name)) : t(preset.name))}</span>
+            </button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label-row">
+              <span class="setting-label">FEFP Updates</span>
+            </div>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.0')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+          </div>
+          <div class="setting-control-cell">
+            <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
+              ${icons.refresh}<span>${updateInstalling ? tx('Updating…') : updateChecking ? tx('Checking…') : updateInfo?.updateAvailable ? tx('Update & Restart') : tx('Check updates')}</span>
             </button>
           </div>
         </div>
@@ -3865,10 +3880,15 @@ function applyBestPreset(): void {
       config.launch.fsr4Upgrade = true
       void saveConfig('FSR 4 Upgrade: On').catch(() => undefined)
     }
+    chosenProfileEngine = 'fsr'
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = 'fsr'
+    if (isAmdGpu()) {
+      pendingSettingWrites.anti_lag = 'on'
+      values.anti_lag = 'on'
+    }
     values.upscaler = 'fsr'
     values.upscaler_mode = 'quality'
     values.frame_generation = '2x'
@@ -4421,12 +4441,12 @@ function drawUpdateUi(): void {
     if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Updating…')}</span>`
     } else if (updateChecking) {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
+      railBtn.innerHTML = `${icons.refresh}<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
       railBtn.title = t('FEFP v{0} is available — click to install', updateInfo.latestVersion)
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
+      railBtn.innerHTML = `${icons.refresh}<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
       railBtn.title = `FEFP v${version} — GitHub: atrawgn/FEFP`
     }
   }
@@ -4627,6 +4647,7 @@ function wireEvents(): void {
         const key = button.dataset.segKey
         const val = button.dataset.segValue
         if (kind === 'setting') {
+          if (key === 'upscaler') chosenProfileEngine = null
           saveTitleSetting(key, val)
           refreshSettingsViewPreservingFocus()
         } else {
@@ -5027,6 +5048,7 @@ function mountShell(): void {
             ${icons.play}<span>${tx('Play')}</span>
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
+            ${icons.refresh}
             <span class="rail-update-ver">v1.0.0</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>

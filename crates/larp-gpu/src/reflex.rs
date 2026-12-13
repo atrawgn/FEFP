@@ -500,6 +500,9 @@ struct SoftwarePacer {
     margin_us: f64,
     /// Smoothed end-to-end input-to-GPU-finish latency (milliseconds).
     latency_ms: f64,
+    /// Consecutive hardware Anti-Lag 2 sleep calls that returned immediately
+    /// (<200 us) while GPU work was in flight (detects no-op Wine/RADV shims).
+    al2_noop_streak: u32,
 }
 
 impl Default for SoftwarePacer {
@@ -512,6 +515,7 @@ impl Default for SoftwarePacer {
             cpu_lead_us: 4_000.0,
             margin_us: 2_000.0,
             latency_ms: 0.0,
+            al2_noop_streak: 0,
         }
     }
 }
@@ -568,6 +572,26 @@ impl SoftwarePacer {
         }
         let cap = (self.gpu_interval_us as u64).min(Self::MAX_SLEEP_US);
         (wait_us as u64).min(cap)
+    }
+
+    /// Safety-net sleep when hardware Anti-Lag 2 returned `al2_slept_us`.
+    /// Real hardware sleeps reset the streak; if a Wine/RADV shim returns
+    /// immediately (<200 us) while GPU frames are in flight, fall back to JIT
+    /// pacing so queue depth stays at 1 frame and input latency stays tight.
+    fn al2_fallback_sleep_us(&mut self, now: Instant, al2_slept_us: u64) -> u64 {
+        if al2_slept_us >= 200 {
+            self.al2_noop_streak = 0;
+            return 0;
+        }
+        if self.in_flight.is_empty() {
+            return 0;
+        }
+        self.al2_noop_streak = self.al2_noop_streak.saturating_add(1);
+        if self.in_flight.len() >= 2 || self.al2_noop_streak >= 4 {
+            self.sleep_us(now, true)
+        } else {
+            0
+        }
     }
 
     fn on_submit(&mut self, frame: u64, now: Instant, boost: bool) {
@@ -659,14 +683,8 @@ pub fn tick_begin() {
         && crate::antilag2::sleep();
     if al2_slept {
         let mut slept = before.elapsed().as_micros() as u64;
-        // Safety net: if the driver shim returned immediately without sleeping
-        // while 2+ frames are already queued on the GPU, clamp queue depth with
-        // our JIT pacer so latency never balloons to 60-100 ms.
-        if slept < 200 && software_allowed() {
-            let wait_us = {
-                let mut p = pacer();
-                if p.in_flight.len() >= 2 { p.sleep_us(Instant::now(), true) } else { 0 }
-            };
+        if software_allowed() {
+            let wait_us = pacer().al2_fallback_sleep_us(Instant::now(), slept);
             if wait_us > 0 {
                 crate::frame::sleep_then_spin(Duration::from_micros(wait_us));
                 slept = before.elapsed().as_micros() as u64;
@@ -856,5 +874,28 @@ mod tests {
         p.on_submit(1, t0 + Duration::from_millis(6), false);
         let ms = p.on_gpu_landed(t0 + Duration::from_millis(26)).expect("latency sample");
         assert!((ms - 26.0).abs() < 0.2, "expected ~26.0 ms latency, got {ms}");
+    }
+
+    #[test]
+    fn al2_noop_fallback_paces_after_stub_streak_and_resets_on_hw_sleep() {
+        let mut p = SoftwarePacer::default();
+        let t0 = Instant::now();
+        p.gpu_interval_us = 20_000.0;
+        p.cpu_lead_us = 6_000.0;
+        p.margin_us = 1_000.0;
+        p.last_gpu_done = Some(t0);
+        p.note_tick(1, t0);
+        p.on_submit(1, t0 + Duration::from_millis(6), true);
+        let now = t0 + Duration::from_millis(6);
+        // First 3 zero-sleep AL2 calls with 1 frame in flight wait to confirm stub.
+        for _ in 0..3 {
+            assert_eq!(p.al2_fallback_sleep_us(now, 15), 0);
+        }
+        // 4th consecutive no-op engages JIT sleep to keep queue depth tight.
+        let wait = p.al2_fallback_sleep_us(now, 15);
+        assert!(wait >= 4_000, "expected JIT fallback sleep after stub streak, got {wait} us");
+        // A real hardware Anti-Lag 2 sleep resets the streak and skips SW sleep.
+        assert_eq!(p.al2_fallback_sleep_us(now, 3_000), 0);
+        assert_eq!(p.al2_noop_streak, 0);
     }
 }

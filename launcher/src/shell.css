@@ -1812,19 +1812,29 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 }
 
 .fefp-ver-btn .rail-update-ver {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 800;
   color: inherit;
+  opacity: 0.78;
+}
+
+.fefp-ver-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
 
 .fefp-ver-btn .rail-update-label {
-  display: none;
+  display: inline;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .fefp-ver-btn.has-update .rail-update-label {
   display: inline;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .fefp-icon-btn {

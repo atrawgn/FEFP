@@ -1003,6 +1003,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 format!("{existing};nvcuda=b;nvapi64=n")
             };
             child.env("WINEDLLOVERRIDES", overrides);
+            // Use D4R's Vulkan cooperative-matrix engine for Preset K on RDNA4 (2.9 ms vs 9.2 ms ZLUDA)
+            // unless the user explicitly overrides via env.
+            if std::env::var_os("D4R_ENGINE").is_none() {
+                child.env("D4R_ENGINE", "1");
+            }
+            if crate::runtimes::linux_has_rdna4() && std::env::var_os("D4R_ENGINE_K").is_none() {
+                child.env("D4R_ENGINE_K", "1");
+            }
             if let Some(cache_dir) = crate::runtimes::d4r_dlssg_cache_dir(&d4r) {
                 let layer_dir = d4r.join("d4r/fg/dlssg/layer");
                 let prev_layer = std::env::var("VK_ADD_LAYER_PATH").unwrap_or_default();
@@ -1019,6 +1027,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                 } else {
                     format!("{prev_layers}:VK_LAYER_NVXRT_nvx")
                 };
+                // Default to NVIDIA FG Lite on Linux AMD: ~3x faster and ~150-200 MB less VRAM at 4K
+                // while keeping DLSS-G quality; users can set D4R_FG_MODEL=full to override.
+                let fg_model = std::env::var("D4R_FG_MODEL").unwrap_or_else(|_| "lite".to_owned());
+                let fg_lite = std::env::var("D4R_DLSSG_LITE").unwrap_or_else(|_| {
+                    if fg_model.eq_ignore_ascii_case("full") { "0" } else { "1" }.to_owned()
+                });
                 child
                     .env("VK_ADD_LAYER_PATH", layer_path)
                     .env("VK_INSTANCE_LAYERS", layers)
@@ -1031,10 +1045,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
                     .env("NVXRT_GROUPS", "0")
                     .env("D4R_FG_BACKEND", "dlssg")
                     .env("D4R_DLSSG_ENABLED", "1")
-                    .env(
-                        "D4R_DLSSG_LITE",
-                        if crate::runtimes::linux_has_rdna4() { "0" } else { "1" },
-                    );
+                    .env("D4R_FG_MODEL", fg_model)
+                    .env("D4R_DLSSG_LITE", fg_lite);
             }
         }
         pv_paths.push(data.clone());

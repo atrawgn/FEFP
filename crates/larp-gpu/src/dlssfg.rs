@@ -1944,10 +1944,7 @@ pub(crate) fn present(
     let now = Instant::now();
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
-        // Half the last step and half the one before: one long frame does
-        // not double the next frame's steps.
-        let step = p.step.clamp(Duration::from_millis(4), Duration::from_millis(100));
-        p.interval = (p.interval + step) / 2;
+        p.interval = smooth_fg_interval(p.interval, p.step, p.anew);
     }
     let inputs = held(&SUBMITTED).take();
     // Why this frame is presented as it is, if it is.
@@ -2759,9 +2756,23 @@ pub(crate) fn report(frames: f64) {
     );
 }
 
+/// Smooths the title's frame interval for FG pacing: clamps single-frame
+/// outliers relative to the running cadence and uses a 75/25 EMA so one hitch
+/// does not pull the next several generated frames off cadence.
+fn smooth_fg_interval(prev: Duration, raw_step: Duration, anew: bool) -> Duration {
+    let clamped = raw_step.clamp(Duration::from_millis(4), Duration::from_millis(100));
+    if anew {
+        return clamped;
+    }
+    let lo = (prev / 2).max(Duration::from_millis(4));
+    let hi = ((prev * 7) / 4).min(Duration::from_millis(100));
+    let bounded = clamped.clamp(lo, hi);
+    (prev * 3 + bounded) / 4
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
+    use super::{Arc, COPY_SLOTS, CopySlot, Duration, copy_slot, smooth_fg_interval};
 
     #[test]
     fn input_copy_pool_uses_only_idle_slots() {
@@ -2792,5 +2803,15 @@ mod tests {
         assert_eq!(super::d4r_mvec_scale([0.0, 0.0]), [1.0, 1.0]);
         assert_eq!(super::d4r_mvec_scale([1.0, 1.0]), [1.0, 1.0]);
         assert_eq!(super::d4r_mvec_scale([-1.0, 2.0]), [-1.0, 2.0]);
+    }
+
+    #[test]
+    fn smooth_fg_interval_damps_single_frame_hitches() {
+        let base = Duration::from_millis(20);
+        // A 90 ms single-frame spike should not jump the pacer past ~24 ms.
+        let after_spike = smooth_fg_interval(base, Duration::from_millis(90), false);
+        assert!(after_spike <= Duration::from_millis(24), "spike pulled interval too hard: {after_spike:?}");
+        // Fresh stream snaps immediately (clamped to bounds).
+        assert_eq!(smooth_fg_interval(base, Duration::from_millis(33), true), Duration::from_millis(33));
     }
 }

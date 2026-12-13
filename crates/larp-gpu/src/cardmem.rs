@@ -176,7 +176,7 @@ fn look() -> (Option<Figures>, u64) {
 /// `--card-budget` is set so AMDGPU TTM never thrashes VRAM pages over PCIe.
 pub(crate) fn effective_budget(system: u64, asked: u64, on_wine: bool, d4r_active: bool) -> u64 {
     let base = if on_wine {
-        if d4r_active { system / 100 * 82 } else { system / 10 * 9 }
+        if d4r_active { system / 100 * 80 } else { system / 10 * 9 }
     } else {
         system
     };
@@ -413,7 +413,9 @@ pub(crate) fn pressure_tick(frame: u64) {
     *seen = refused_total;
     let figs = figures();
     let card_over = figs.is_some_and(|f| f.used > f.target());
-    let card_hard_over = figs.is_some_and(|f| f.used > f.system);
+    // Compare against `f.budget` (which already includes Wine/D4R headroom) so
+    // level 3 fires before physical VRAM overflows into PCIe TTM thrashing.
+    let card_hard_over = figs.is_some_and(|f| f.used > f.budget);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
@@ -812,7 +814,7 @@ mod tests {
         let sixteen_gb = 16 * GIB;
         assert_eq!(effective_budget(sixteen_gb, 0, false, false), sixteen_gb);
         assert_eq!(effective_budget(sixteen_gb, 0, true, false), sixteen_gb / 10 * 9);
-        assert_eq!(effective_budget(sixteen_gb, 0, true, true), sixteen_gb / 100 * 82);
+        assert_eq!(effective_budget(sixteen_gb, 0, true, true), sixteen_gb / 100 * 80);
         assert_eq!(effective_budget(sixteen_gb, 12 * GIB, true, true), 12 * GIB);
         let mut p = Pressure::default();
         const HARD: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: true };

@@ -170,6 +170,8 @@ fi
 vodka_stage_d4r "$(dirname "$VODKA_EXE")" "$LARP_LINUX_D4R_DIR" "$D4R_STAGED" "$PROTON_DIR"
 if [[ "$D4R_STAGED" -eq 1 ]]; then
   export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}nvcuda=b;nvapi64=n"
+  export D4R_ENGINE="${D4R_ENGINE:-1}"
+  if vodka_has_rdna4; then export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"; fi
   vodka_enable_d4r_fg_env "$LARP_LINUX_D4R_DIR"
 fi
 

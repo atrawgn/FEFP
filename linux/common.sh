@@ -536,8 +536,15 @@ vodka_enable_d4r_fg_env() {
   esac
   export NVXRT_ENABLE=1 NVXRT_CACHE="$cache" NVXRT_LOG="$d4r_dir/d4r/fg/dlssg/nvxrt.log"
   export NVXRT_TEX=hw NVXRT_ACC=fast NVXRT_SHADOW=b,c,r NVXRT_GROUPS="${NVXRT_GROUPS:-0}"
+  export D4R_ENGINE="${D4R_ENGINE:-1}"
+  if vodka_has_rdna4; then export D4R_ENGINE_K="${D4R_ENGINE_K:-1}"; fi
   export D4R_FG_BACKEND=dlssg D4R_DLSSG_ENABLED=1
-  if vodka_has_rdna4; then export D4R_DLSSG_LITE=0; else export D4R_DLSSG_LITE=1; fi
+  export D4R_FG_MODEL="${D4R_FG_MODEL:-lite}"
+  if [[ "$D4R_FG_MODEL" == "full" ]]; then
+    export D4R_DLSSG_LITE="${D4R_DLSSG_LITE:-0}"
+  else
+    export D4R_DLSSG_LITE="${D4R_DLSSG_LITE:-1}"
+  fi
 }
 
 # Sets key $3 in section [$2] of INI file $1 to value $4.
