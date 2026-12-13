@@ -307,6 +307,7 @@ export default {
   "Hash Mismatch": "Dosya özeti uyuşmuyor",
   "Headlights": "Farlar",
   "Heat haze": "Sıcak hava dalgalanması",
+  "Lens glare & starbursts": "Lens parlaması ve ışık huzmeleri",
   "Height-map shadow quality": "Yükseklik haritası gölge kalitesi",
   "Hide compilation progress": "Derleme ilerlemesini gizle",
   "Hides the progress bar. Compilation continues in the background.": "İlerleme çubuğunu gizler. Derleme arka planda devam eder.",

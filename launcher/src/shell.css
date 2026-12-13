@@ -2509,12 +2509,9 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   padding: 16px 18px;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 880px) {
   .fefp-bento {
     grid-template-columns: 1fr;
-  }
-  .fefp-nav .nav-label {
-    display: none;
   }
   .fefp-hotkeys-hint {
     display: none;

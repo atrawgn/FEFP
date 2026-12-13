@@ -1622,7 +1622,7 @@ function renderFefpHeroInner(): string {
         </div>
         <div class="fefp-stage-identity">
           <div class="fefp-hero-eyebrow">
-            <span>FEFP v${esc(boot?.appVersion ?? '1.0.6')}</span>
+            <span>FEFP v${esc(boot?.appVersion ?? '1.0.7')}</span>
             <span class="fefp-badge-live">${esc(eyebrowStatus)}</span>
           </div>
           <h1 class="fefp-hero-title">${esc(statusLabel)}</h1>
@@ -2473,7 +2473,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">FEFP Updates</span>
             </div>
-            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.6')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
+            <p class="setting-desc">Installed v${esc(boot?.appVersion || '1.0.7')} · GitHub Releases (atrawgn/FEFP) with SHA-256 verification.</p>
           </div>
           <div class="setting-control-cell">
             <button type="button" class="btn sm${updateInfo?.updateAvailable ? ' primary' : ''}" data-action="${updateInfo?.updateAvailable ? 'install-update' : 'check-update'}"${updateChecking || updateInstalling ? ' disabled' : ''}>
@@ -4557,7 +4557,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '1.0.6'
+  const version = boot?.appVersion || '1.0.7'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
     railBtn.disabled = updateChecking || updateInstalling
@@ -5184,7 +5184,7 @@ function mountShell(): void {
           </button>
           <button type="button" class="fefp-ver-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
             ${icons.refresh}
-            <span class="rail-update-ver">v1.0.6</span>
+            <span class="rail-update-ver">v1.0.7</span>
             <span class="rail-update-label">${tx('Check updates')}</span>
           </button>
           <button type="button" class="fefp-icon-btn" data-action="open-about" title="About FEFP &amp; GPL-3.0 License" aria-label="About FEFP">

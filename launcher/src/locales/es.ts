@@ -307,6 +307,7 @@ export default {
   "Hash Mismatch": "El hash no coincide",
   "Headlights": "Faros",
   "Heat haze": "Distorsión por calor",
+  "Lens glare & starbursts": "Destellos de lente y rayos",
   "Height-map shadow quality": "Calidad de sombras del mapa de alturas",
   "Hide compilation progress": "Ocultar progreso de compilación",
   "Hides the progress bar. Compilation continues in the background.": "Oculta la barra de progreso. La compilación continúa en segundo plano.",

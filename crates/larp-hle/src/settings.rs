@@ -303,12 +303,16 @@ fn ours(target: Target, value: Option<f64>) {
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
         Target::ScreenEffect(effect) => {
-            let kept = value.is_none_or(|v| v >= 0.5);
+            let kept = match effect {
+                ScreenEffect::LensGlare => value.is_some_and(|v| v >= 0.5),
+                _ => value.is_none_or(|v| v >= 0.5),
+            };
             match effect {
                 ScreenEffect::DepthOfField => larp_gpu::shader_cache::ask_depth_of_field(kept),
                 ScreenEffect::Vignette => larp_gpu::shader_cache::ask_vignette(kept),
                 ScreenEffect::DarkEdges => larp_gpu::shader_cache::ask_dark_edges(kept),
                 ScreenEffect::HeatHaze => larp_gpu::shader_cache::ask_heat_haze(kept),
+                ScreenEffect::LensGlare => larp_gpu::shader_cache::ask_lens_glare(kept),
                 ScreenEffect::AimVignette => {}
             }
         }

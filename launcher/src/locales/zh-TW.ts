@@ -395,6 +395,7 @@ export default {
   "Hash Mismatch": "雜湊值不匹配",
   "Headlights": "車燈",
   "Heat haze": "熱浪",
+  "Lens glare & starbursts": "鏡頭眩光與星芒",
   "Height of the water reflection.": "水面反射的渲染高度。",
   "Height-map shadow quality": "高度圖陰影品質",
   "Hide Compiling Pipelines Banner": "隱藏「編譯管線中」橫幅",

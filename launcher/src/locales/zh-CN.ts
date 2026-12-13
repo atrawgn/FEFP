@@ -380,6 +380,7 @@ export default {
   "Hash Mismatch": "哈希值不匹配",
   "Headlights": "车灯",
   "Heat haze": "热浪",
+  "Lens glare & starbursts": "镜头眩光与星芒",
   "Height of the water reflection.": "水面反射的渲染高度。",
   "Height-map shadow quality": "高度图阴影质量",
   "Hide Compiling Pipelines Banner": "隐藏“正在编译管线”横幅",

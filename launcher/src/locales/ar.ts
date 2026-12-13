@@ -307,6 +307,7 @@ export default {
   "Hash Mismatch": "عدم تطابق قيمة التجزئة",
   "Headlights": "المصابيح الأمامية",
   "Heat haze": "تموّج الهواء الساخن",
+  "Lens glare & starbursts": "وهج العدسة وأشعة النجوم",
   "Height-map shadow quality": "جودة ظلال خريطة الارتفاع",
   "Hide compilation progress": "إخفاء تقدّم التجميع",
   "Hides the progress bar. Compilation continues in the background.": "يخفي شريط التقدّم. يستمر التجميع في الخلفية.",

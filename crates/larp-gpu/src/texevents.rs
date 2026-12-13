@@ -1379,8 +1379,8 @@ impl Queue {
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 
 /// Spare arenas kept at most ([`Queue::spares`]): each holds 32 MiB of a
-/// heap of upload memory.
-const SPARES: usize = 2;
+/// heap of upload memory (3 spares = 96 MiB absorbs driving/panning bursts).
+const SPARES: usize = 3;
 /// How long a cut short of room waits for another thread's arena before it
 /// makes one itself (a creation that never ends must not stop the uploads).
 const ARENA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);

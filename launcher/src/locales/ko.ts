@@ -385,6 +385,7 @@ export default {
   "Hash Mismatch": "해시 불일치",
   "Headlights": "전조등",
   "Heat haze": "아지랑이 (Heat Haze)",
+  "Lens glare & starbursts": "렌즈 글레어 및 빛줄기",
   "Height of the water reflection.": "수면 반사 텍스처의 세로 픽셀 크기입니다.",
   "Height-map shadow quality": "높이 맵 그림자 품질",
   "Hide Compiling Pipelines Banner": "파이프라인 컴파일 배너 숨기기",

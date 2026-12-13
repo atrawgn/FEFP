@@ -32,6 +32,7 @@ pub struct Strips {
     pub gradient: bool,
     pub dof: bool,
     pub heat_haze: bool,
+    pub lens_glare: bool,
 }
 
 impl Strips {
@@ -48,6 +49,7 @@ thread_local! {
             gradient: false,
             dof: false,
             heat_haze: false,
+            lens_glare: false,
         })
     };
 }
@@ -476,6 +478,190 @@ fn heat_haze_patch(native: &NativeProgram) -> Option<(usize, u32)> {
     early_composite_heat_haze_branch(native).or_else(|| scattering_heat_haze_guard(native))
 }
 
+/// Whether `offset` is one of the eight glare-blur pass ray-bitmask slots
+/// (`0x51c + 0x20 * pass`, `pass = 0..=7`).
+fn is_glare_mask_offset(offset: i32) -> bool {
+    (0x51c..=0x5fc).contains(&offset) && (offset - 0x51c) % 0x20 == 0
+}
+
+/// Lens glare & starbursts (`LARP_LENS_GLARE=0`) in `PS_GlareBlurPass_0..7`:
+/// each pass loads its ray bitmask from CB `0x51c + 0x20 * pass`, compares it
+/// against 0, and branches (`s_cbranch_scc1 +rel16`) to its built-in zero
+/// export (`(0, 0, 0, 0)`). Making that branch unconditional skips all radial
+/// diffraction starburst rays cleanly while leaving normal circular bloom intact.
+fn glare_blur_branch(native: &NativeProgram) -> Option<(usize, u32)> {
+    if native.stage != HwStage::Ps {
+        return None;
+    }
+    let insns = gfx10::decode(&native.code).ok()?;
+    insns.windows(5).find_map(|w| {
+        let [load, wait, cmp, branch, bcnt] = w else {
+            return None;
+        };
+        if load.name() != Some("s_buffer_load_dword")
+            || wait.name() != Some("s_waitcnt")
+            || cmp.name() != Some("s_cmp_eq_u32")
+            || branch.name() != Some("s_cbranch_scc1")
+            || bcnt.name() != Some("s_bcnt1_i32_b32")
+        {
+            return None;
+        }
+        let Fields::Smem {
+            data: Some(Operand::Scalar { code: d, dwords: 1 }),
+            offset,
+            ..
+        } = load.fields(native.wave64)
+        else {
+            return None;
+        };
+        if !is_glare_mask_offset(offset) {
+            return None;
+        }
+        let Fields::Sop { src: cmp_src, .. } = cmp.fields(native.wave64) else {
+            return None;
+        };
+        let expected_cmp = [Operand::Scalar { code: d, dwords: 1 }, Operand::Const(128)];
+        if cmp_src.as_slice() != expected_cmp {
+            return None;
+        }
+        let Fields::Sop { src: bcnt_src, .. } = bcnt.fields(native.wave64) else {
+            return None;
+        };
+        if bcnt_src.as_slice() != [Operand::Scalar { code: d, dwords: 1 }] {
+            return None;
+        }
+        let &[word] = branch.words.as_slice() else {
+            return None;
+        };
+        let rel = word & 0xffff;
+        if word >> 16 != 0xbf85 || rel == 0 || rel >= 0x8000 {
+            return None;
+        }
+        Some((branch.offset, 0xbf82_0000 | rel))
+    })
+}
+
+/// Lens glare & starbursts (`LARP_LENS_GLARE=0`) in `PS_MaskedGlareBlurPass_0..7`:
+/// each pass loads its ray bitmask from CB `0x51c + 0x20 * pass`, ANDs it with
+/// the per-pixel flare mask texture, tests `v_cmpx_ne_u32 exec, 0, v<m>`, and
+/// branches (`s_cbranch_execz +rel16`) to its built-in restore-exec + zero export.
+/// Turning that `s_cbranch_execz` into an unconditional `s_branch` takes the
+/// shader's own zero-output exit directly.
+fn masked_glare_blur_branch(native: &NativeProgram) -> Option<(usize, u32)> {
+    if native.stage != HwStage::Ps {
+        return None;
+    }
+    let insns = gfx10::decode(&native.code).ok()?;
+    let mask_reg = insns.iter().find_map(|i| {
+        if i.name() != Some("s_buffer_load_dword") {
+            return None;
+        }
+        let Fields::Smem {
+            data: Some(Operand::Scalar { code: d, dwords: 1 }),
+            offset,
+            ..
+        } = i.fields(native.wave64)
+        else {
+            return None;
+        };
+        is_glare_mask_offset(offset).then_some(d)
+    })?;
+    insns.windows(5).find_map(|w| {
+        let [and_op, cmpx, branch, zero_v, bcnt] = w else {
+            return None;
+        };
+        if and_op.name() != Some("v_and_b32")
+            || cmpx.name() != Some("v_cmpx_ne_u32")
+            || branch.name() != Some("s_cbranch_execz")
+            || zero_v.name() != Some("v_mov_b32")
+            || bcnt.name() != Some("s_bcnt1_i32_b32")
+        {
+            return None;
+        }
+        let Fields::Sop { src: bcnt_src, .. } = bcnt.fields(native.wave64) else {
+            return None;
+        };
+        if bcnt_src.as_slice() != [Operand::Scalar { code: mask_reg, dwords: 1 }] {
+            return None;
+        }
+        let &[word] = branch.words.as_slice() else {
+            return None;
+        };
+        let rel = word & 0xffff;
+        if word >> 16 != 0xbf88 || rel == 0 || rel >= 0x8000 {
+            return None;
+        }
+        Some((branch.offset, 0xbf82_0000 | rel))
+    })
+}
+
+/// Lens ghosts (`LARP_LENS_GLARE=0`) in `PS_CalculateGhosts`: loads the two
+/// ghost loop counts `(s[d], s[d+1])` from CB `0x4a8`, then skips each loop
+/// with `s_cmp_eq_u32 s[d(+1)], 0` followed shortly by a forward
+/// `s_cbranch_scc1 +rel16`. Turning both guards into unconditional `s_branch`
+/// skips all diagonal chromatic lens ghosts and exports `(0, 0, 0, 1)`.
+fn calculate_ghosts_branches(native: &NativeProgram) -> Vec<(usize, u32)> {
+    if native.stage != HwStage::Ps {
+        return Vec::new();
+    }
+    let Ok(insns) = gfx10::decode(&native.code) else {
+        return Vec::new();
+    };
+    let Some(base_reg) = insns.iter().find_map(|i| {
+        if i.name() != Some("s_buffer_load_dwordx2") {
+            return None;
+        }
+        let Fields::Smem {
+            data: Some(Operand::Scalar { code: d, dwords: 2 }),
+            offset: 0x4a8,
+            ..
+        } = i.fields(native.wave64)
+        else {
+            return None;
+        };
+        Some(d)
+    }) else {
+        return Vec::new();
+    };
+    let find_guard = |reg: u8| -> Option<(usize, u32)> {
+        let cmp_idx = insns.iter().position(|i| {
+            i.name() == Some("s_cmp_eq_u32")
+                && matches!(
+                    i.fields(native.wave64),
+                    Fields::Sop { ref src, .. }
+                        if src.as_slice() == [Operand::Scalar { code: reg, dwords: 1 }, Operand::Const(128)]
+                )
+        })?;
+        let end = (cmp_idx + 18).min(insns.len());
+        insns[cmp_idx + 1..end].iter().find_map(|b| {
+            if b.name() != Some("s_cbranch_scc1") {
+                return None;
+            }
+            let &[word] = b.words.as_slice() else {
+                return None;
+            };
+            let rel = word & 0xffff;
+            if word >> 16 != 0xbf85 || rel == 0 || rel >= 0x8000 {
+                return None;
+            }
+            Some((b.offset, 0xbf82_0000 | rel))
+        })
+    };
+    let (Some(first), Some(second)) = (find_guard(base_reg), find_guard(base_reg.saturating_add(1))) else {
+        return Vec::new();
+    };
+    vec![first, second]
+}
+
+/// Lens glare & starburst patches across `PS_GlareBlurPass_0..7`,
+/// `PS_MaskedGlareBlurPass_0..7`, and `PS_CalculateGhosts`.
+fn lens_glare_patches(native: &NativeProgram) -> Vec<(usize, u32)> {
+    if let Some(p) = glare_blur_branch(native).or_else(|| masked_glare_blur_branch(native)) {
+        return vec![p];
+    }
+    calculate_ghosts_branches(native)
+}
+
 /// Whether a code rule by hash applies to `native` on this host
 /// ([`super::by_hash`]): such a program is left as it is, as the rule is
 /// keyed by the code as stored, which a strip would change.
@@ -501,6 +687,9 @@ fn patches(native: &NativeProgram, strips: Strips) -> Vec<(usize, u32)> {
     }
     if strips.heat_haze {
         out.extend(heat_haze_patch(native));
+    }
+    if strips.lens_glare {
+        out.extend(lens_glare_patches(native));
     }
     out
 }
@@ -540,7 +729,11 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
     let heat_haze = asked.heat_haze
         && container.len() <= 16_384
         && container.windows(8).any(|w| w == b"HeatHaze");
-    if !asked.any() || !composite && !grid && !dof && !heat_haze {
+    let lens_glare = asked.lens_glare
+        && container.len() <= 16_384
+        && (container.windows(13).any(|w| w == b"GlareBlurPass")
+            || container.windows(15).any(|w| w == b"CalculateGhosts"));
+    if !asked.any() || !composite && !grid && !dof && !heat_haze && !lens_glare {
         return none;
     }
     let Ok(c) = Container::parse(container) else {
@@ -564,6 +757,7 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
             }),
         dof: dof && has(&|p| !dof_clamps(p).is_empty()),
         heat_haze: heat_haze && has(&|p| heat_haze_patch(p).is_some()),
+        lens_glare: lens_glare && has(&|p| !lens_glare_patches(p).is_empty()),
     }
 }
 
@@ -581,30 +775,42 @@ mod tests {
         gradient: false,
         dof: false,
         heat_haze: false,
+        lens_glare: false,
     };
     const GRADIENT: Strips = Strips {
         vignette: false,
         gradient: true,
         dof: false,
         heat_haze: false,
+        lens_glare: false,
     };
     const DOF: Strips = Strips {
         vignette: false,
         gradient: false,
         dof: true,
         heat_haze: false,
+        lens_glare: false,
     };
     const HEAT_HAZE: Strips = Strips {
         vignette: false,
         gradient: false,
         dof: false,
         heat_haze: true,
+        lens_glare: false,
+    };
+    const LENS_GLARE: Strips = Strips {
+        vignette: false,
+        gradient: false,
+        dof: false,
+        heat_haze: false,
+        lens_glare: true,
     };
     const ALL: Strips = Strips {
         vignette: true,
         gradient: true,
         dof: true,
         heat_haze: true,
+        lens_glare: true,
     };
 
     /// `s_mov_b32 s8, -23.0` ; `v_med3_f32 v1, v2, s8, 23.0` ;
@@ -989,5 +1195,104 @@ mod tests {
         }
         assert_eq!(matched, 6, "expected 6 matched HeatHaze containers");
         assert_eq!(skipped, 3, "expected 3 skipped HeatHaze mask containers");
+    }
+
+    #[test]
+    fn lens_glare_guards_become_unconditional_branches() {
+        // PS_GlareBlurPass_0: s_buffer_load_dword s11, s[20:23], 0x51c; wait; cmp s11, 0; cbranch_scc1 +4; bcnt1 s30, s11.
+        let mut glare = program(
+            HwStage::Ps,
+            &[
+                0xf420_02ca, 0xfa00_051c,
+                WAIT,
+                0xbf06_800b,
+                0xbf85_0004,
+                0xbe9e_0f0b,
+                NOP,
+                NOP,
+                NOP,
+                ENDPGM,
+            ],
+        );
+        assert!(patches(&glare, Strips { lens_glare: false, ..ALL }).is_empty());
+        let found = patches(&glare, LENS_GLARE);
+        assert_eq!(found, [(16, 0xbf82_0004)]);
+        with_postfx_strips(LENS_GLARE, || apply(&mut glare));
+        assert_eq!(names(&glare, &found), ["s_branch"]);
+
+        // PS_MaskedGlareBlurPass_7: s_buffer_load_dword s20, s[16:19], 0x5fc; v_and_b32; v_cmpx_ne_u32; cbranch_execz +4; v_mov_b32; bcnt1 s32, s20.
+        let mut masked = program(
+            HwStage::Ps,
+            &[
+                0xf420_0508, 0xfa00_05fc,
+                0x3602_0214,
+                0x7daa_0280,
+                0xbf88_0004,
+                0x7e06_0280,
+                0xbea0_0f14,
+                NOP,
+                NOP,
+                ENDPGM,
+            ],
+        );
+        assert!(patches(&masked, Strips { lens_glare: false, ..ALL }).is_empty());
+        let found = patches(&masked, LENS_GLARE);
+        assert_eq!(found, [(16, 0xbf82_0004)]);
+        with_postfx_strips(LENS_GLARE, || apply(&mut masked));
+        assert_eq!(names(&masked, &found), ["s_branch"]);
+
+        // PS_CalculateGhosts: s_buffer_load_dwordx2 s[48:49], s[36:39], 0x4a8; cmp s48,0 -> cbranch +1; cmp s49,0 -> cbranch +1.
+        let mut ghosts = program(
+            HwStage::Ps,
+            &[
+                0xf424_0c12, 0xfa00_04a8,
+                0xbf06_8030,
+                0xbf85_0001,
+                NOP,
+                0xbf06_8031,
+                0xbf85_0001,
+                NOP,
+                ENDPGM,
+            ],
+        );
+        assert!(patches(&ghosts, Strips { lens_glare: false, ..ALL }).is_empty());
+        let found = patches(&ghosts, LENS_GLARE);
+        assert_eq!(found, [(12, 0xbf82_0001), (24, 0xbf82_0001)]);
+        with_postfx_strips(LENS_GLARE, || apply(&mut ghosts));
+        assert_eq!(names(&ghosts, &found), ["s_branch", "s_branch"]);
+    }
+
+    #[test]
+    #[ignore = "requires LARP_TEST_GLARE_DIR with unpacked game .cdxil containers"]
+    fn lens_glare_containers_translate_cleanly() {
+        let dir = std::env::var("LARP_TEST_GLARE_DIR")
+            .expect("set LARP_TEST_GLARE_DIR to a directory of .cdxil containers");
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "cdxil"))
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        let mut matched = 0usize;
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let bytes = std::fs::read(entry.path()).expect("read container");
+            let strips = postfx_strips_for(&bytes, LENS_GLARE);
+            if strips.lens_glare {
+                matched += 1;
+                let base = super::super::translate(&bytes).expect("baseline translate");
+                let patched = with_postfx_strips(LENS_GLARE, || {
+                    super::super::translate(&bytes).expect("patched translate")
+                });
+                assert_ne!(base.dxil, patched.dxil, "{name}: patch did not change DXIL");
+                assert!(
+                    patched.dxil.len() < base.dxil.len(),
+                    "{name}: expected patched DXIL ({}) to be smaller than base ({})",
+                    patched.dxil.len(),
+                    base.dxil.len()
+                );
+            }
+        }
+        assert_eq!(matched, 17, "expected all 17 glare/ghost containers matched");
     }
 }

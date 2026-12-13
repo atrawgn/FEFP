@@ -101,9 +101,15 @@ pub fn active() -> bool {
     ACTIVE.load(Relaxed)
 }
 
-/// Effective wanted state (paused while Intel XeSS FG runs its own XeLL pacer).
+/// Effective wanted state:
+/// - Paused while Intel XeSS FG runs its own XeLL pacer.
+/// - Paused under Wine/Proton (Mesa RADV) while FSR/DLSS frame generation is active:
+///   RADV's `VK_AMD_anti_lag` delimits frames on every `vkQueuePresentKHR` (including
+///   interpolated compute-queue presents), losing graphics-queue tracking and hurting
+///   1% lows; pausing hardware Anti-Lag 2 hands pacing cleanly to `reflex`'s title-frame
+///   software JIT pacer until FG is turned off.
 fn wanted_now() -> u8 {
-    if crate::xefg::on() {
+    if crate::xefg::on() || (crate::host::on_wine() && crate::dlssfg::running().is_some()) {
         return 0;
     }
     WANTED.load(Relaxed)
@@ -115,6 +121,13 @@ pub fn status() -> String {
     if crate::xefg::on() {
         return if wanted != 0 {
             "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
+        } else {
+            String::new()
+        };
+    }
+    if crate::host::on_wine() && crate::dlssfg::running().is_some() {
+        return if wanted != 0 {
+            "Paused under Proton while Frame Gen runs (title-frame JIT pacer active).".to_owned()
         } else {
             String::new()
         };
@@ -270,7 +283,8 @@ fn enable_params(on: bool, max_fps: u32) -> ApiDataV1 {
 pub(crate) fn sleep() -> bool {
     let Some(api) = api() else { return false };
     FRAME_IDX.fetch_add(1, Relaxed);
-    let mut data = enable_params(true, 0);
+    let cap = if crate::dlssfg::running().is_some() { 0 } else { crate::frame::target_fps() };
+    let mut data = enable_params(true, cap);
     // SAFETY: live `IAmdExtAntiLagApi` and valid `APIData_v1` per AMD Anti-Lag 2 DX12 SDK.
     let hr = unsafe { api.update_state(std::ptr::from_mut(&mut data).cast()) };
     hr >= 0

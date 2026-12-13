@@ -149,6 +149,17 @@ fn clock_interval() -> Duration {
     clock().as_ref().map_or(SIXTIETH, |c| c.interval)
 }
 
+/// Active title frame-rate cap in FPS (0 if uncapped / > 240 FPS), for
+/// aligning hardware low-latency pacers (`crate::antilag2`) with the cap.
+pub(crate) fn target_fps() -> u32 {
+    let us = clock_interval().as_micros() as u64;
+    if us == 0 {
+        return 0;
+    }
+    let fps = ((1_000_000 + us / 2) / us) as u32;
+    if fps > 240 { 0 } else { fps }
+}
+
 /// Device method: events are scheduled at every tick.
 pub(crate) extern "system" fn schedule(
     _: This,

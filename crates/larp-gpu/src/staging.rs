@@ -34,7 +34,10 @@ const ARENA: u64 = 16 << 20;
 const ARENA_PIECE_MOST: u64 = 4 << 20;
 /// Maximum number of idle spare arenas retained per [`Staging`] after each sweep (#1403).
 const MAX_IDLE_ARENAS: usize = 4;
-const IDLE_MS: u64 = 5_000;
+/// Retain idle staging arenas for 60s (bounded by `MAX_IDLE_ARENAS` = 64 MiB) so
+/// camera-pan / driving streaming bursts after brief lulls never stall reallocating
+/// D3D12 upload buffers.
+const IDLE_MS: u64 = 60_000;
 
 /// Upload memory cut for one upload: the CPU writes the piece, and the
 /// copy of the submission that takes it reads it.

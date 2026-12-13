@@ -108,6 +108,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
+            Target::ScreenEffect(ScreenEffect::LensGlare) => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
@@ -161,6 +162,9 @@ pub enum ScreenEffect {
     /// Heat-haze shimmer distortion in `PS_EarlyComposite_HeatHaze_*` and
     /// `CS_*ApplyDiffusionInScattering_HeatHaze` (`larp_gpu::shader_cache`).
     HeatHaze,
+    /// Radial starburst glare and diagonal lens ghosts in `PS_GlareBlurPass_*`,
+    /// `PS_MaskedGlareBlurPass_*`, and `PS_CalculateGhosts` (`larp_gpu::shader_cache`).
+    LensGlare,
 }
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
@@ -659,6 +663,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("LARP_HEAT_HAZE"),
+    },
+    Setting {
+        key: "lens_glare",
+        page: Page::Picture,
+        label: "Lens glare & starbursts",
+        about: "Off by default in FEFP: strips spiky starburst glare rays and lens ghosts while keeping soft bloom.",
+        target: Target::ScreenEffect(ScreenEffect::LensGlare),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_LENS_GLARE"),
     },
     Setting {
         key: "draw_scale",

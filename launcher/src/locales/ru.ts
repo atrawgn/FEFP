@@ -403,6 +403,7 @@ export default {
   "Hash Mismatch": "Контрольная сумма не совпадает",
   "Headlights": "Фары",
   "Heat haze": "Марево",
+  "Lens glare & starbursts": "Блики объектива и лучи",
   "Height of the water reflection.": "Высота отражения воды.",
   "Height-map shadow quality": "Качество теней по карте высот",
   "Hide Compiling Pipelines Banner": "Скрывать индикатор компиляции конвейеров",

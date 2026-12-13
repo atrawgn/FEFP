@@ -401,6 +401,7 @@ export default {
   "Hash Mismatch": "Empreinte numérique incorrecte",
   "Headlights": "Phares",
   "Heat haze": "Déformation de l’image due à la chaleur",
+  "Lens glare & starbursts": "Éblouissements et rayons d’objectif",
   "Height of the water reflection.": "Hauteur du reflet de l’eau.",
   "Height-map shadow quality": "Qualité des ombres de la carte de hauteur",
   "Hide Compiling Pipelines Banner": "Masquer la barre de compilation des pipelines",

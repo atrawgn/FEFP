@@ -503,6 +503,13 @@ struct SoftwarePacer {
     /// Consecutive hardware Anti-Lag 2 sleep calls that returned immediately
     /// (<200 us) while GPU work was in flight (detects no-op Wine/RADV shims).
     al2_noop_streak: u32,
+    /// True once hardware Anti-Lag 2 has performed a real sleep (>=200 us),
+    /// preventing software double-sleeping when Anti-Lag 2 legitimately skips
+    /// sleeping on 99%-GPU-bound frames.
+    al2_ever_slept: bool,
+    /// Count of GPU completions observed, so initial warm-up accepts raw `dt`
+    /// while steady-state rejects single-frame hitch outliers.
+    gpu_samples: u32,
 }
 
 impl Default for SoftwarePacer {
@@ -516,13 +523,15 @@ impl Default for SoftwarePacer {
             margin_us: 2_000.0,
             latency_ms: 0.0,
             al2_noop_streak: 0,
+            al2_ever_slept: false,
+            gpu_samples: 0,
         }
     }
 }
 
 impl SoftwarePacer {
     const STALE: Duration = Duration::from_millis(250);
-    const MAX_SLEEP_US: u64 = 50_000;
+    const MAX_SLEEP_US: u64 = 25_000;
 
     fn note_tick(&mut self, frame: u64, at: Instant) {
         if self.ticks.len() >= 8 {
@@ -556,11 +565,12 @@ impl SoftwarePacer {
         if queued == 0 {
             return 0;
         }
-        let floor = if boost { 500.0 } else { 900.0 };
+        let floor = if boost { 900.0 } else { 1_300.0 };
         let margin = self.margin_us.max(floor);
         // Keep GPU queue depth tight at ~1 frame ahead so input is polled just
-        // in time for the next GPU slot without piling 2-3 frames into the queue.
-        let frames_ahead = if queued >= 2 { 1.25 } else { 1.0 };
+        // in time for the next GPU slot without starving a 99%-busy GPU into
+        // sawtooth 1% low drops.
+        let frames_ahead = if queued >= 2 { 1.15 } else { 1.0 };
         let target_offset_us = (self.gpu_interval_us * frames_ahead) - (self.cpu_lead_us + margin);
         if target_offset_us <= 0.0 {
             return 0;
@@ -570,24 +580,25 @@ impl SoftwarePacer {
         if wait_us <= 200.0 {
             return 0;
         }
-        let cap = (self.gpu_interval_us as u64).min(Self::MAX_SLEEP_US);
+        let cap = (self.gpu_interval_us.min(20_000.0) as u64).min(Self::MAX_SLEEP_US);
         (wait_us as u64).min(cap)
     }
 
     /// Safety-net sleep when hardware Anti-Lag 2 returned `al2_slept_us`.
-    /// Real hardware sleeps reset the streak; if a Wine/RADV shim returns
-    /// immediately (<200 us) while GPU frames are in flight, fall back to JIT
-    /// pacing so queue depth stays at 1 frame and input latency stays tight.
+    /// Real hardware sleeps disable software fallback permanently for the run
+    /// so we never double-sleep when Anti-Lag 2 legitimately chooses 0 sleep
+    /// on GPU-bound frames; only a true no-op shim triggers JIT fallback.
     fn al2_fallback_sleep_us(&mut self, now: Instant, al2_slept_us: u64) -> u64 {
         if al2_slept_us >= 200 {
             self.al2_noop_streak = 0;
+            self.al2_ever_slept = true;
             return 0;
         }
-        if self.in_flight.is_empty() {
+        if self.al2_ever_slept || self.in_flight.is_empty() {
             return 0;
         }
         self.al2_noop_streak = self.al2_noop_streak.saturating_add(1);
-        if self.in_flight.len() >= 2 || self.al2_noop_streak >= 4 {
+        if self.al2_noop_streak >= 12 {
             self.sleep_us(now, true)
         } else {
             0
@@ -604,14 +615,14 @@ impl SoftwarePacer {
                 self.cpu_lead_us += (lead - self.cpu_lead_us) * alpha;
             }
         }
-        let floor = if boost { 500.0 } else { 900.0 };
+        let floor = if boost { 900.0 } else { 1_300.0 };
         if self.in_flight.is_empty() {
             // Previous frame had already finished on the GPU: nudge margin up
-            // slightly so we never create a GPU bubble.
-            self.margin_us = (self.margin_us + 300.0).min(4_000.0);
+            // so we never starve the GPU into a frame-time spike.
+            self.margin_us = (self.margin_us + 350.0).min(4_500.0);
         } else {
             // Arrived while GPU was still busy: gently tighten margin toward floor.
-            self.margin_us = (self.margin_us - 60.0).max(floor);
+            self.margin_us = (self.margin_us - 50.0).max(floor);
         }
         while self.in_flight.len() >= 4 {
             self.in_flight.pop_front();
@@ -623,7 +634,16 @@ impl SoftwarePacer {
         if let Some(prev) = self.last_gpu_done {
             let dt = at.saturating_duration_since(prev).as_micros() as f64;
             if (2_000.0..=100_000.0).contains(&dt) {
-                self.gpu_interval_us += (dt - self.gpu_interval_us) * 0.15;
+                // Clamp single-frame streaming hitches once warm so one slow
+                // frame never inflates `gpu_interval_us` and cascades into
+                // over-sleeping on the following frame.
+                let sample = if self.gpu_samples >= 8 {
+                    dt.clamp(self.gpu_interval_us * 0.65, self.gpu_interval_us * 1.40)
+                } else {
+                    dt
+                };
+                self.gpu_interval_us += (sample - self.gpu_interval_us) * 0.15;
+                self.gpu_samples = self.gpu_samples.saturating_add(1);
             }
         }
         self.last_gpu_done = Some(at);
@@ -877,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn al2_noop_fallback_paces_after_stub_streak_and_resets_on_hw_sleep() {
+    fn al2_noop_fallback_paces_after_stub_streak_and_disables_after_hw_sleep() {
         let mut p = SoftwarePacer::default();
         let t0 = Instant::now();
         p.gpu_interval_us = 20_000.0;
@@ -887,15 +907,38 @@ mod tests {
         p.note_tick(1, t0);
         p.on_submit(1, t0 + Duration::from_millis(6), true);
         let now = t0 + Duration::from_millis(6);
-        // First 3 zero-sleep AL2 calls with 1 frame in flight wait to confirm stub.
-        for _ in 0..3 {
+        // First 11 zero-sleep AL2 calls wait to confirm a true no-op shim.
+        for _ in 0..11 {
             assert_eq!(p.al2_fallback_sleep_us(now, 15), 0);
         }
-        // 4th consecutive no-op engages JIT sleep to keep queue depth tight.
+        // 12th consecutive no-op engages JIT sleep to keep queue depth tight.
         let wait = p.al2_fallback_sleep_us(now, 15);
         assert!(wait >= 4_000, "expected JIT fallback sleep after stub streak, got {wait} us");
-        // A real hardware Anti-Lag 2 sleep resets the streak and skips SW sleep.
+        // Once real hardware Anti-Lag 2 sleeps, software fallback never double-sleeps.
         assert_eq!(p.al2_fallback_sleep_us(now, 3_000), 0);
         assert_eq!(p.al2_noop_streak, 0);
+        for _ in 0..20 {
+            assert_eq!(p.al2_fallback_sleep_us(now, 10), 0);
+        }
+    }
+
+    #[test]
+    fn software_pacer_clamps_single_frame_hitch_outliers() {
+        let mut p = SoftwarePacer::default();
+        let mut t = Instant::now();
+        // Warm up with 10 steady 16.7 ms frames.
+        for _ in 0..10 {
+            p.on_gpu_landed(t);
+            t += Duration::from_micros(16_667);
+        }
+        let before = p.gpu_interval_us;
+        // Inject a 78 ms streaming hitch.
+        p.on_gpu_landed(t + Duration::from_millis(78));
+        // Clamped to 1.4x (<= ~23.3 ms), so EMA shifts by < 1.2 ms instead of +9 ms.
+        assert!(
+            p.gpu_interval_us - before < 1_500.0,
+            "hitch inflated gpu_interval_us from {before:.0} to {:.0}",
+            p.gpu_interval_us
+        );
     }
 }
