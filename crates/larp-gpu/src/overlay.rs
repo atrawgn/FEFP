@@ -102,7 +102,7 @@ enum Place {
     Splash = 3,
 }
 
-const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Splash];
+const PLACES: [Place; 4] = [Place::Splash, Place::Middle, Place::Corner, Place::Top];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -1027,6 +1027,114 @@ unsafe fn encode_rgba8(picture: &Picture, to: *mut u8, pitch: usize) {
     }
 }
 
+/// Rasterizes `panel` centered on an opaque 960×540 Palestinian Sumud fullscreen
+/// canvas (obsidian atmospheric field, full-bleed top & bottom keffiyeh diamond
+/// weave with bold crimson left chevrons and heritage emerald trim) that stretches
+/// cleanly across the entire backbuffer during shader compilation.
+fn raster_fullscreen_splash(panel: &Panel) -> Picture {
+    const W: u32 = 960;
+    const H: u32 = 540;
+    const BAND_H: u32 = 28;
+    const OBSIDIAN: [u8; 3] = [0x07, 0x09, 0x0b];
+    const CRIMSON: [u8; 3] = [0xce, 0x11, 0x26];
+    const EMERALD: [u8; 3] = [0x00, 0x7a, 0x3d];
+    const CHALK: [u8; 3] = [0xf2, 0xee, 0xe5];
+
+    let mut pixels = vec![[OBSIDIAN[0], OBSIDIAN[1], OBSIDIAN[2], 255]; (W * H) as usize];
+
+    // 1. Subtle radial Sumud atmospheric glow (crimson upper-left, emerald lower-right)
+    //    plus a very soft diagonal keffiyeh lattice watermark across the obsidian field.
+    for y in 0..H {
+        let row = (y * W) as usize;
+        let ny = y as f32 / H as f32;
+        for x in 0..W {
+            let nx = x as f32 / W as f32;
+            let d_crim = ((nx - 0.12).hypot((ny - 0.14) * 0.72) / 0.75).clamp(0.0, 1.0);
+            let d_emer = ((nx - 0.88).hypot((ny - 0.86) * 0.72) / 0.78).clamp(0.0, 1.0);
+            let g_crim = (1.0 - d_crim) * (1.0 - d_crim) * 0.17;
+            let g_emer = (1.0 - d_emer) * (1.0 - d_emer) * 0.15;
+            let mut px = pixels[row + x as usize];
+            if g_crim > 0.002 {
+                px = over_pm(px, CRIMSON, g_crim);
+            }
+            if g_emer > 0.002 {
+                px = over_pm(px, EMERALD, g_emer);
+            }
+            // Subtle architectural diamond lattice across the backdrop.
+            let gx = (x % 24) as i32 - 12;
+            let gy = (y % 24) as i32 - 12;
+            if (gx.abs() + gy.abs()) == 12 {
+                px = over_pm(px, CHALK, 0.035);
+            }
+            pixels[row + x as usize] = px;
+        }
+    }
+
+    // 2. Full-bleed top and bottom Palestinian Keffiyeh + Crimson Chevron bands.
+    let draw_keffiyeh_banner = |pixels: &mut [[u8; 4]], by0: u32, by1: u32| {
+        let band_h = by1.saturating_sub(by0).max(1);
+        let chevron_w = (band_h * 3).min(W / 4);
+        let cell = 10u32;
+        let half = (cell / 2) as i32;
+        for y in by0..by1 {
+            let row = (y * W) as usize;
+            let ly = y - by0;
+            let dy_mid = (ly as i32 - (band_h as i32 / 2)).abs() as u32;
+            let chev_edge = chevron_w.saturating_sub(dy_mid * 3);
+            let is_top = ly == 0 || ly == 1;
+            let is_bot = ly + 2 >= band_h;
+            for x in 0..W {
+                let at = row + x as usize;
+                pixels[at] = over_pm(pixels[at], [0x0c, 0x0e, 0x11], 0.94);
+                if x < chev_edge {
+                    pixels[at] = over_pm(pixels[at], CRIMSON, 0.98);
+                } else if is_bot {
+                    pixels[at] = over_pm(pixels[at], EMERALD, 0.95);
+                } else if is_top {
+                    pixels[at] = over_pm(pixels[at], CHALK, 0.40);
+                } else {
+                    let gx = (x % cell) as i32 - half;
+                    let gy = (ly % cell) as i32 - half;
+                    let dist = gx.abs() + gy.abs();
+                    if dist == half {
+                        pixels[at] = over_pm(pixels[at], CHALK, 0.78);
+                    } else if dist == 0 {
+                        pixels[at] = over_pm(pixels[at], EMERALD, 0.70);
+                    }
+                }
+            }
+        }
+    };
+    draw_keffiyeh_banner(&mut pixels, 0, BAND_H);
+    draw_keffiyeh_banner(&mut pixels, H - BAND_H, H);
+
+    // 3. Composite the centered Sumud telemetry & progress card cleanly onto the canvas.
+    let card = raster(panel, Look::menu(1));
+    let ox = W.saturating_sub(card.width) / 2;
+    let oy = H.saturating_sub(card.height) / 2;
+    for cy in 0..card.height.min(H.saturating_sub(oy)) {
+        let dst_row = ((oy + cy) * W + ox) as usize;
+        let src_row = (cy * card.width) as usize;
+        for cx in 0..card.width.min(W.saturating_sub(ox)) {
+            let src = card.pixels[src_row + cx as usize];
+            if src[3] == 0 {
+                continue;
+            }
+            let dst = pixels[dst_row + cx as usize];
+            let inv = 255u32.saturating_sub(u32::from(src[3]));
+            let blend_ch = |s: u8, d: u8| ((u32::from(s) * 255 + u32::from(d) * inv + 127) / 255).min(255) as u8;
+            pixels[dst_row + cx as usize] = [
+                blend_ch(src[0], dst[0]),
+                blend_ch(src[1], dst[1]),
+                blend_ch(src[2], dst[2]),
+                255,
+            ];
+        }
+    }
+
+    Picture { width: W, height: H, shadow: 0, pixels }
+}
+
 /// The panel to draw at `place`: its number, its picture and the look it
 /// was drawn with (`look_of` gives it, or none if the panel does not fit),
 /// unless it is the one numbered `drawn`. Drawn outside the place's lock,
@@ -1040,6 +1148,9 @@ fn picture(place: Place, drawn: u64, look_of: impl FnOnce(&Panel) -> Option<Look
         }
         (*number, panel.clone())
     };
+    if place == Place::Splash {
+        return Some((number, raster_fullscreen_splash(&panel), Look::menu(1)));
+    }
     let look = look_of(&panel)?;
     Some((number, raster(&panel, look), look))
 }
@@ -1233,9 +1344,6 @@ mod copy {
         }
         let mut kept = Vec::new();
         for &place in &PLACES {
-            if place == Place::Splash && SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire) {
-                continue;
-            }
             if SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire) {
                 record_one(host, list, back, format, width, height, place, &mut kept);
             }
@@ -1298,7 +1406,7 @@ mod copy {
         kept: &mut Vec<ID3D12Resource>,
     ) {
         let inner = &panel.0;
-        if inner.width > width || inner.height > height {
+        if place != Place::Splash && (inner.width > width || inner.height > height) {
             return;
         }
         // Upload once on the first frame after rasterization, then transition to SRV.
@@ -1347,22 +1455,26 @@ mod copy {
             inner.in_psr.store(true, std::sync::atomic::Ordering::Release);
             kept.push(buffer);
         }
-        let (x, y) = match place {
-            Place::Middle | Place::Splash => ((width - inner.width) / 2, (height - inner.height) / 2),
-            Place::Corner => {
-                let near = inner.inset.saturating_sub(inner.shadow);
-                let far_x = width.saturating_sub(inner.width + near);
-                let far_y = height.saturating_sub(inner.height + near);
-                match super::corner() {
-                    1 => (far_x, near),
-                    2 => (near, far_y),
-                    3 => (far_x, far_y),
-                    _ => (near, near),
+        let rect = if place == Place::Splash {
+            [0.0, 0.0, width as f32, height as f32]
+        } else {
+            let (x, y) = match place {
+                Place::Middle | Place::Splash => ((width - inner.width) / 2, (height - inner.height) / 2),
+                Place::Corner => {
+                    let near = inner.inset.saturating_sub(inner.shadow);
+                    let far_x = width.saturating_sub(inner.width + near);
+                    let far_y = height.saturating_sub(inner.height + near);
+                    match super::corner() {
+                        1 => (far_x, near),
+                        2 => (near, far_y),
+                        3 => (far_x, far_y),
+                        _ => (near, near),
+                    }
                 }
-            }
-            Place::Top => ((width - inner.width) / 2, inner.inset.saturating_sub(inner.shadow)),
+                Place::Top => ((width - inner.width) / 2, inner.inset.saturating_sub(inner.shadow)),
+            };
+            [x as f32, y as f32, inner.width as f32, inner.height as f32]
         };
-        let rect = [x as f32, y as f32, inner.width as f32, inner.height as f32];
         if crate::planes::record_rect(
             host,
             list,
@@ -1448,6 +1560,27 @@ mod theme_tests {
         assert!(pic.width > 100 && pic.height > 40);
         for &[r, g, b, a] in &pic.pixels {
             assert!(r <= a && g <= a && b <= a, "non-premultiplied pixel [{r}, {g}, {b}, {a}]");
+        }
+    }
+
+    #[test]
+    fn fullscreen_splash_covers_opaque_canvas_and_keeps_premultiplied_alpha() {
+        let panel = Panel {
+            columns: 56,
+            rows: vec![
+                Row { band: Band::Keffiyeh, spans: Vec::new() },
+                Row {
+                    band: Band::Head,
+                    spans: vec![Span { column: 0, text: "FEFP".into(), tone: Tone::Heading }],
+                },
+                Row { band: Band::Keffiyeh, spans: Vec::new() },
+            ],
+        };
+        let pic = raster_fullscreen_splash(&panel);
+        assert_eq!((pic.width, pic.height, pic.shadow), (960, 540, 0));
+        for &[r, g, b, a] in &pic.pixels {
+            assert_eq!(a, 255, "fullscreen splash must be fully opaque");
+            assert!(r <= a && g <= a && b <= a);
         }
     }
 }

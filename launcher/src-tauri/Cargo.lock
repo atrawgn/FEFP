@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "fefp-launcher"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "libc",

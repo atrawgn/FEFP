@@ -66,12 +66,11 @@ enum PreloadNoDepthMode {
     Off,
 }
 
-fn parse_preload_no_depth_mode(val: Option<&str>, on_wine: bool) -> PreloadNoDepthMode {
-    let default = if on_wine {
-        PreloadNoDepthMode::Drawn
-    } else {
-        PreloadNoDepthMode::Auto
-    };
+fn parse_preload_no_depth_mode(val: Option<&str>, _on_wine: bool) -> PreloadNoDepthMode {
+    // Preload ALL drawn + no-depth (shadow/post-FX/UI) PSOs into RAM at startup
+    // down to the 4 GiB physical+commit safety floor so entering the world does
+    // not stall on skipped_with_blob / on-draw compilation.
+    let default = PreloadNoDepthMode::All;
     let Some(raw) = val else {
         return default;
     };
@@ -140,23 +139,38 @@ fn headroom_allows_preload(headroom: Option<(u64, u64)>, floor: u64) -> bool {
     }
 }
 
-// Tequila's optional broader retention, with the same physical and commit
-// safeguards as normal preloading. Quad variants are substantially more
-// expensive, so only the explicit "all" mode includes them.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Broader startup graphics PSO retention with the 4 GiB physical+commit safety
+// floor. Systems with >= 20 GiB RAM automatically retain all base graphics PSOs
+// from disk blobs at startup (`Retention::Base`) so entering the world never
+// hits synchronous PSO creation stalls; <= 16 GiB systems stay conservative.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Retention { Default, Base, All }
 
-fn retention(raw: &str) -> Retention {
+fn retention_for(raw: &str, ram_gib: Option<u64>) -> Retention {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "0" | "default" | "none" => Retention::Default,
         "base" => Retention::Base,
         "all" | "1" | "on" => Retention::All,
+        "" => {
+            if ram_gib.is_some_and(|gb| gb >= 20) {
+                Retention::Base
+            } else {
+                Retention::Default
+            }
+        }
         _ => Retention::Default,
     }
 }
 
 fn extra_retention(variant: bool) -> bool {
     static MODE: OnceLock<Retention> = OnceLock::new();
-    let mode = *MODE.get_or_init(|| retention(&std::env::var("LARP_KEEP_GRAPHICS_PIPELINES").unwrap_or_default()));
+    let mode = *MODE.get_or_init(|| {
+        let raw = std::env::var("LARP_KEEP_GRAPHICS_PIPELINES").unwrap_or_default();
+        let ram = total_ram_gib();
+        let mode = retention_for(&raw, ram);
+        tracing::info!(?mode, ram_gib = ?ram, "pipelines: startup graphics PSO retention mode");
+        mode
+    });
     if mode == Retention::Default || (variant && mode != Retention::All) {
         return false;
     }
@@ -1409,11 +1423,21 @@ fn listed() {
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Initial compilation stays in burst mode through the first uninterrupted
-/// empty interval, including when the player has already pressed Start.
+/// empty interval AND through the render-phase compilation barrier (`AT_PHASES`),
+/// so burst workers never exit before `wait_until_all_made()` finishes.
 static HOLD: AtomicBool = AtomicBool::new(false);
+static PHASE_DONE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn startup_active() -> bool {
     HOLD.load(Ordering::Relaxed)
+        || AT_PHASES.load(Ordering::Relaxed)
+        || (super::phase_wait_installed() && !PHASE_DONE.load(Ordering::Relaxed))
+}
+
+/// True while initial shader compilation or render-phase compilation is active
+/// (gates player input and keeps the fullscreen Sumud landing screen up).
+pub(super) fn compiling_gate_active() -> bool {
+    HOLD.load(Ordering::Relaxed) || AT_PHASES.load(Ordering::Relaxed)
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1445,6 +1469,8 @@ pub fn wait_until_all_made() {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
+    PHASE_DONE.store(true, Ordering::Relaxed);
+    AVAILABLE.notify_all();
     sync_driver_compiler_priority(false);
     super::shed_dxil();
     tracing::info!(
@@ -1500,12 +1526,16 @@ fn progress() {
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
+            let at_phases = AT_PHASES.load(Ordering::Relaxed);
+            let compiling_gate = hold || at_phases;
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Relaxed);
                     AVAILABLE.notify_all();
-                    sync_driver_compiler_priority(false);
+                    if !AT_PHASES.load(Ordering::Relaxed) {
+                        sync_driver_compiler_priority(false);
+                    }
                     tracing::info!(
                         made,
                         skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
@@ -1517,7 +1547,7 @@ fn progress() {
                     );
                     super::shed_dxil();
                 }
-                if !HOLD.load(Ordering::Relaxed) {
+                if !HOLD.load(Ordering::Relaxed) && !AT_PHASES.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     if shown_splash.take().is_some() {
                         crate::overlay::hide_splash();
@@ -1530,14 +1560,14 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if !hide_banner && hold {
+            if !hide_banner && compiling_gate {
                 if shown_top.take().is_some() {
                     crate::overlay::hide_top();
                 }
                 let secs = started_at.elapsed().as_secs();
                 if shown_splash != Some((made, of, secs)) {
                     shown_splash = Some((made, of, secs));
-                    crate::overlay::show_splash(startup_landing_panel(made, of, started_at.elapsed()));
+                    crate::overlay::show_splash(startup_landing_panel(made, of, started_at.elapsed(), at_phases));
                 }
             } else {
                 if shown_splash.take().is_some() {
@@ -1560,14 +1590,15 @@ fn progress() {
     }
 }
 
-/// Centered Palestinian Sumud-inspired startup landing screen shown while
-/// initial GPU shader pipelines compile before entering the world.
-fn startup_landing_panel(made: u64, of: u64, elapsed: Duration) -> crate::overlay::Panel {
+/// Fullscreen Palestinian Sumud-inspired startup landing screen shown while
+/// all GPU shader pipelines & cached PSOs compile/load into RAM before play.
+fn startup_landing_panel(made: u64, of: u64, elapsed: Duration, at_phases: bool) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 56;
+    const COLUMNS: u16 = 62;
     const CRIMSON: [u8; 3] = [0xce, 0x11, 0x26];
     const EMERALD: [u8; 3] = [0x00, 0x7a, 0x3d];
     const CHALK: [u8; 3] = [0xf5, 0xf2, 0xeb];
+    const GOLD: [u8; 3] = [0xf5, 0x9e, 0x0b];
 
     let pct = if of == 0 { 100u64 } else { (made.saturating_mul(100) / of).min(100) };
     let filled = if of == 0 { u16::MAX } else { (made.saturating_mul(u64::from(u16::MAX)) / of).min(u64::from(u16::MAX)) as u16 };
@@ -1594,19 +1625,22 @@ fn startup_landing_panel(made: u64, of: u64, elapsed: Duration) -> crate::overla
             "Off".to_owned()
         }
     };
-    let stack = format!("Stack: {upscaler}  |  FG: {fg}");
+    let resident = KEPT_COMPUTE.load(Ordering::Relaxed) + KEPT_PRELOADED.load(Ordering::Relaxed);
+    let stack = format!("Stack: {upscaler}  |  FG: {fg}  |  In RAM: {resident} PSOs");
     let count = format!("{made} / {of} ({pct}%)");
-    let timing = if made >= 16 && of > made && elapsed.as_secs_f32() > 0.5 {
+    let timing = if made >= 32 && of > made && elapsed.as_secs_f32() > 0.5 {
         let rate = made as f32 / elapsed.as_secs_f32();
         let eta = ((of - made) as f32 / rate.max(0.1)).round() as u64;
         format!("Elapsed {}s  |  ETA ~{}s", elapsed.as_secs(), eta)
     } else {
         format!("Elapsed {}s", elapsed.as_secs())
     };
-    let status = if of > 0 && made >= of {
-        "Pipelines ready — launching world..."
+    let stage = if of > 0 && made >= of {
+        "All shaders loaded — unlocking game..."
+    } else if at_phases {
+        "Finalizing world render-phase pipelines..."
     } else {
-        "Compiling GPU shader cache..."
+        "Preloading & compiling full shader cache into RAM..."
     };
     let right_col = |s: &str| COLUMNS.saturating_sub(s.chars().count() as u16);
 
@@ -1618,16 +1652,24 @@ fn startup_landing_panel(made: u64, of: u64, elapsed: Duration) -> crate::overla
                 band: Band::Head,
                 spans: vec![
                     Span { column: 0, text: "FEFP".into(), tone: Tone::Heading },
-                    Span { column: 10, text: "SUMUD".into(), tone: Tone::Rgb(CRIMSON) },
-                    Span { column: right_col("v1.0.2"), text: "v1.0.2".into(), tone: Tone::Dim },
+                    Span { column: 10, text: "SUMUD EDITION".into(), tone: Tone::Rgb(CRIMSON) },
+                    Span { column: right_col("v1.0.3"), text: "v1.0.3".into(), tone: Tone::Dim },
                 ],
             },
             Row {
                 band: Band::Plain,
                 spans: vec![Span {
                     column: 0,
-                    text: "STEADFAST PERFORMANCE · LINUX & RADEON".into(),
+                    text: "STEADFAST PERFORMANCE · LINUX & AMD RADEON".into(),
                     tone: Tone::Rgb(CHALK),
+                }],
+            },
+            Row {
+                band: Band::Plain,
+                spans: vec![Span {
+                    column: 0,
+                    text: "FULL CACHE PRELOAD  ·  INPUT LOCKED UNTIL 100%".into(),
+                    tone: Tone::Rgb(GOLD),
                 }],
             },
             Row { band: Band::Rule, spans: Vec::new() },
@@ -1638,18 +1680,18 @@ fn startup_landing_panel(made: u64, of: u64, elapsed: Duration) -> crate::overla
             Row {
                 band: Band::Plain,
                 spans: vec![
-                    Span { column: 0, text: "Shader Cache Warmup".into(), tone: Tone::Heading },
+                    Span { column: 0, text: "Full Shader Cache Warmup".into(), tone: Tone::Heading },
                     Span { column: right_col(&count), text: count, tone: Tone::Rgb(EMERALD) },
                 ],
             },
             Row {
-                band: Band::Meter { parts: meter_parts, mark: None, thick: 6 },
+                band: Band::Meter { parts: meter_parts, mark: None, thick: 8 },
                 spans: Vec::new(),
             },
             Row {
                 band: Band::Plain,
                 spans: vec![
-                    Span { column: 0, text: status.into(), tone: Tone::Dim },
+                    Span { column: 0, text: stage.into(), tone: Tone::Dim },
                     Span { column: right_col(&timing), text: timing, tone: Tone::Value },
                 ],
             },
@@ -2521,12 +2563,14 @@ mod tests {
     }
 
     #[test]
-    fn broad_graphics_retention_requires_an_explicit_request() {
-        for raw in ["", "auto", "off", "0", "unknown"] {
-            assert!(retention(raw) == Retention::Default);
+    fn broad_graphics_retention_adapts_to_ram_and_respects_overrides() {
+        for raw in ["", "off", "0", "unknown"] {
+            assert_eq!(retention_for(raw, Some(16)), Retention::Default);
         }
-        assert!(retention(" BASE ") == Retention::Base);
-        assert!(retention("all") == Retention::All);
+        assert_eq!(retention_for("", Some(30)), Retention::Base);
+        assert_eq!(retention_for("off", Some(30)), Retention::Default);
+        assert_eq!(retention_for(" BASE ", Some(16)), Retention::Base);
+        assert_eq!(retention_for("all", Some(16)), Retention::All);
     }
 
     #[test]
@@ -2567,8 +2611,12 @@ mod tests {
 
     #[test]
     fn preload_no_depth_mode_parsing_and_ram_floors() {
-        assert_eq!(parse_preload_no_depth_mode(None, false), PreloadNoDepthMode::Auto);
-        assert_eq!(parse_preload_no_depth_mode(None, true), PreloadNoDepthMode::Drawn);
+        assert_eq!(parse_preload_no_depth_mode(None, false), PreloadNoDepthMode::All);
+        assert_eq!(parse_preload_no_depth_mode(None, true), PreloadNoDepthMode::All);
+        assert_eq!(retention_for("", Some(31)), Retention::Base);
+        assert_eq!(retention_for("", Some(16)), Retention::Default);
+        assert_eq!(retention_for("off", Some(31)), Retention::Default);
+        assert_eq!(retention_for("all", Some(16)), Retention::All);
         assert_eq!(parse_preload_no_depth_mode(Some("all"), true), PreloadNoDepthMode::All);
         assert_eq!(parse_preload_no_depth_mode(Some("force"), false), PreloadNoDepthMode::Force);
         assert_eq!(parse_preload_no_depth_mode(Some("shadows"), false), PreloadNoDepthMode::Auto);

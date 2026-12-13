@@ -1191,26 +1191,40 @@ pub fn render_phase_wait_installed() {
     PHASE_WAIT_INSTALLED.store(true, Ordering::Release);
 }
 
-fn gate_menu_input(startup: bool, phase_wait_installed: bool) -> bool {
-    startup && !phase_wait_installed
+fn allow_early_start() -> bool {
+    static ALLOW: OnceLock<bool> = OnceLock::new();
+    *ALLOW.get_or_init(|| {
+        std::env::var("LARP_ALLOW_EARLY_START").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        })
+    })
 }
 
-/// All keyboard, controller and mouse paths consult the same gate. Background
-/// compilation still uses its full startup worker pool until the queue drains.
+fn gate_menu_input(compiling: bool, allow_early: bool) -> bool {
+    compiling && !allow_early
+}
+
+/// All keyboard, controller and mouse paths consult the same gate. Input stays
+/// locked while the fullscreen shader-compilation landing screen is active so
+/// players never enter gameplay before 100% of cached/startup shaders finish.
 pub fn holding_input() -> bool {
-    gate_menu_input(make::startup_active(), PHASE_WAIT_INSTALLED.load(Ordering::Acquire))
+    gate_menu_input(make::compiling_gate_active(), allow_early_start())
 }
 
 pub(crate) fn startup_active() -> bool {
     make::startup_active()
 }
 
+pub(crate) fn phase_wait_installed() -> bool {
+    PHASE_WAIT_INSTALLED.load(Ordering::Acquire)
+}
+
 #[test]
-fn only_a_working_render_phase_barrier_allows_input_during_startup() {
+fn input_stays_locked_during_compilation_unless_early_start_requested() {
     assert!(gate_menu_input(true, false));
     assert!(!gate_menu_input(true, true));
-    for installed in [false, true] {
-        assert!(!gate_menu_input(false, installed));
+    for allow_early in [false, true] {
+        assert!(!gate_menu_input(false, allow_early));
     }
 }
 
